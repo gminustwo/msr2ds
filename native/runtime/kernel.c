@@ -107,6 +107,42 @@ static uint64_t now_ns(void) {
 }
 uint64_t k_ticks(void) { return (uint64_t)((__uint128_t)now_ns() * TICKS_PER_SEC / 1000000000ull); }
 
+/* #73: the game's frame timer (0x13C608) reads its microsecond clock (0x19E1E8: svcGetSystemTick) as each frame starts,
+   and the frame's time is the difference from the last. Its frame starts on the VBlank, but now and then 1-3 ms after it
+   (the previous frame's GPU work; 1 frame in 20 at 120 FPS), and the game then advanced that frame by more and the next
+   by less while the display showed each for one refresh: judder at 60-144 FPS that 30 FPS hid (the same jitter, a tenth
+   of its frame). Its reading (the call returning to 0x13C660) is the time of the VBlank that started the frame, when
+   that VBlank is less than a frame old and newer than the timer's last reading (a frame without a VBlank of its own, as
+   while loading, keeps the real time): the game then advances by whole VBlanks. PWR_NO_FRAME_SNAP=1: the real time. */
+#define FrameTimerReturn 0x13C660u   /* after its bl to the clock (0x19E1E8), whose svc 0x28 is at 0x19E1EC */
+static volatile uint64_t vblank_ns, vblank_period_ns;   /* main.c's last VBlank (k_vblank_mark), on this clock */
+void k_vblank_mark(uint64_t period_ns, uint64_t late_ns) {   /* its tick: the delivery less how late it was */
+    const uint64_t now = now_ns();
+    if (late_ns > period_ns / 2 || late_ns > now) late_ns = 0;
+    vblank_period_ns = period_ns;
+    vblank_ns = now - late_ns;
+}
+static uint64_t frame_stamp_ns(const CPU *c, uint64_t now) {
+    static int on = -1;
+    if (on < 0) {   /* this game's code: the timer's bl to its clock, the clock's svc */
+        on = !getenv("PWR_NO_FRAME_SNAP") && rd32(FrameTimerReturn - 4) == 0xEB0186E1u && rd32(0x19E1ECu) == 0xEF000028u;
+        fprintf(stderr, "native: the game's frame time %s\n", on ? "follows the VBlanks (whole refreshes, #73)" : "is the real time");
+    }
+    if (!on || c->r[15] != 0x19E1F0u) return now;
+    static struct { uint32_t timer; uint64_t last; } seen[8];   /* each timer object's (r4) last reading */
+    const uint32_t timer = c->r[4];
+    int i = 0;
+    while (i < 8 && seen[i].timer && seen[i].timer != timer) i++;
+    if (i == 8) return now;
+    const uint64_t v = vblank_ns, period = vblank_period_ns;
+    /* (a last reading ahead of now: a state loaded, the clock set back to the state's time) */
+    const int newer = v > seen[i].last || seen[i].last > now;
+    const uint64_t stamp = v && period && now >= v && now - v < period && newer ? v : now;
+    seen[i].timer = timer;
+    seen[i].last = stamp;
+    return stamp;
+}
+
 /* wait until deadline (ns since t0; UINT64_MAX = forever) or a wake-up; returns 0 on timeout. A guest thread sleeps on its
    own condition variable (KC only for a caller that is not one) */
 static void give_token(KThread *self);
@@ -705,7 +741,9 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         c->r[0] = r; c->r[1] = (uint32_t)idx; return;
     }
     case 0x27: { pthread_mutex_lock(&K); KObject *o = k_obj(c->r[1]); if (o) o->refs++; c->r[1] = o ? k_new_handle(o) : 0; pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return; }
-    case 0x28: { uint64_t ticks = k_ticks();
+    case 0x28: { uint64_t ns = now_ns();
+        if (c->r[14] == FrameTimerReturn) ns = frame_stamp_ns(c, ns);   /* the game's frame timer: its frame's VBlank (#73) */
+        const uint64_t ticks = (uint64_t)((__uint128_t)ns * TICKS_PER_SEC / 1000000000ull);
         c->r[0] = (uint32_t)ticks; c->r[1] = (uint32_t)(ticks >> 32); (void)get_tick_lo; (void)get_tick_hi; return; }
     case 0x2D: { /* ConnectToPort: r1 name -> r1 session */
         const char *name = (const char *)(g_mem + c->r[1]);

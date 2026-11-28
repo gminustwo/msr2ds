@@ -920,7 +920,13 @@ int main(int argc, char **argv) {
                 }
                 deliver = !keeping_up || (tick++ & 1) == 0;
             } else { window = 0; swaps = g_gsp_top_swaps; keeping_up = 1; }
-            if (deliver) gsp_vblank();
+            if (deliver) {   /* its tick and the time to the next one for the game's frame timer (kernel.c, #73) */
+                extern void k_vblank_mark(uint64_t period_ns, uint64_t late_ns);
+                const double step = (fps > 60 ? 1.0 / fps : 1.0 / 60.0) * (fps <= 30 && !off && keeping_up ? 2 : 1);
+                const double late = now_s() - next;
+                k_vblank_mark((uint64_t)(step * 1e9), late > 0 ? (uint64_t)(late * 1e9) : 0);
+                gsp_vblank();
+            }
         }
         pt2 = now_s();
         stage_set(STAGE_MAIN, "applying the cheats and the camera");

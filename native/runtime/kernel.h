@@ -85,6 +85,7 @@ void k_frame_where(char *out, size_t n);      /* what the game's frame thread is
 void k_wait_outside_begin(const char *what);  /* a guest thread waits outside the kernel: the others run meanwhile */
 void k_wait_outside_end(void);
 uint64_t k_ticks(void);                       /* ARM11 system ticks (268 MHz) since boot */
+void k_vblank_mark(uint64_t period_ns, uint64_t late_ns);   /* main.c: a VBlank given to the game, its tick late_ns ago (the frame timer, #73) */
 void k_sleep_ns(int64_t ns);                   /* sleep to within microseconds (svcSleepThread, the VBlank tick) */
 void k_set_power_saving(int on);               /* k_sleep_ns waits on the timer alone, without its last-millisecond loop */
 int  k_power_saving(void);
