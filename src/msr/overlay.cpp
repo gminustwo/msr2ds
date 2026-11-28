@@ -2424,7 +2424,13 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                 Act(OverlayAction::Kind::LauncherImportCancel);
             }
         } else {
-#ifndef __ANDROID__   // msr-native's Android app: no dialogs or folders to open (a PC copies the saves over USB)
+#ifdef __ANDROID__   // msr-native's Android app: no dialogs or folders to open; Find saves looks in the user folder (#76)
+            ImGui::BeginDisabled(l.saves == Saves::Searching);
+            if (ImGui::Button("Find saves###saves_a", {-FLT_MIN, 0.f})) {
+                Act(OverlayAction::Kind::LauncherImportSaves);
+            }
+            ImGui::EndDisabled();
+#else
             ImGui::BeginDisabled(l.saves == Saves::Searching);
             if (l.can_browse) {
                 if (ImGui::Button("Import saves...###saves_a", {half, 0.f})) {
@@ -2447,8 +2453,13 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                 Note("From a 3DS (a Checkpoint or JKSM backup) or another emulator (Citra, Lime3DS, Azahar): "
                      "choose the folder they are in.");
             } else {
+#ifdef __ANDROID__
+                Note("From a 3DS (a Checkpoint or JKSM backup) or another emulator (Azahar, Citra, Lime3DS): copy "
+                     "its save folder anywhere into the user folder over USB, then Find saves.");
+#else
                 Note(("From a 3DS or another emulator: copy its profile0, profile1 and profile2 folders into " +
                       l.saves_folder + ".").c_str());
+#endif
             }
         }
     }
