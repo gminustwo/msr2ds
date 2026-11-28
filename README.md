@@ -55,7 +55,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - 4:3 mode (off by default): the 3DS's width with more of the level above and below, for 4:3 screens
 - HUD controls (turn off/on each element & change their size)
 - Texture Pack support
-- Cheats: Infinite energy, infinite missiles and bombs, unlimited Aeion
+- Cheats: Infinite energy, infinite missiles and bombs, unlimited Aeion, damage taken and dealt multipliers
 - Save states (experimental)
 - Bloom toggle
 - Camera zoom (try this out. It's fun)
@@ -435,7 +435,9 @@ same `settings.ini`; LB and RB switch tabs.
 - **Textures:** texture packs (see [Texture packs](#texture-packs)).
 - **Cheats:** infinite energy, unlimited missiles (Super Missiles and Power Bombs
   too) and unlimited Aeion, kept full every frame. A save keeps what you have
-  when you save.
+  when you save. Damage taken (25% to 200%) scales the hits Samus takes, the
+  ones Hard and Fusion make harder. Damage dealt (50% to 400%) scales what her
+  hits take from enemies, bosses and Metroids; doors and blocks are left as they are.
 
 ## Saves
 

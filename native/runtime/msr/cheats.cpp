@@ -677,6 +677,56 @@ extern "C" int msr_metroid_radar(float rgba[4][4]) {
     return 1;
 }
 
+// The damage multipliers (Cheats::damage_taken, damage_dealt; #90, #96). A hit reaches the struck entity's life
+// component (entity +0x12C) through its method table's slot +0x8C, with the hit's description in r1: the damage at +4
+// (a float), its kind's flags at +0x64. Each handler scales that damage in place (its own copy of the hit) before taking
+// it: Samus's (CPlayerLifeComponent, 0x384C94) by the difficulty, Hard or Fusion, unless a flag of 0x022F0000 says
+// that hit keeps its damage, then by her suit; the enemies' (CEnemyLifeComponent, 0x3648F8, which CBossLifeComponent
+// and CLarvaMetroidLifeComponent keep) by the enemy's weakness to it. Hooks at their entries scale it first: Samus's
+// by the taken multiplier for the hits the difficulty scales, the enemies' by the dealt one. Doors, their shields,
+// items and blocks have handlers of their own, left alone.
+namespace {
+constexpr u32 PlayerDamage = 0x384C94, EnemyDamage = 0x3648F8;
+constexpr u32 PlayerLifeVtable = 0x6D4F98, EnemyLifeVtable = 0x6D347C, BossLifeVtable = 0x6D1514;
+constexpr u32 DifficultyKeeps = 0x022F0000;   // the hit flags that keep the damage as it is on Hard and Fusion
+constexpr u32 DifficultyKeepsWord = 0x385054; // the literal Samus's handler tests them with
+
+void ScaleHit(u32 hit, int percent) {
+    if (!Valid(hit + 0x68)) return;
+    const u32 bits = rd32(hit + 4);
+    float damage;
+    std::memcpy(&damage, &bits, 4);
+    if (!std::isfinite(damage) || damage <= 0.f) return;
+    damage *= static_cast<float>(percent) / 100.f;
+    u32 out;
+    std::memcpy(&out, &damage, 4);
+    wr32(hit + 4, out);
+}
+void PlayerDamageHook(CPU* c) {
+    const int percent = C::damage_taken.load(std::memory_order_relaxed);
+    if (percent == 100 || !Valid(c->r[1] + 0x68) || (rd32(c->r[1] + 0x64) & DifficultyKeeps) != 0) return;
+    ScaleHit(c->r[1], percent);
+}
+void EnemyDamageHook(CPU* c) {
+    const int percent = C::damage_dealt.load(std::memory_order_relaxed);
+    if (percent != 100) ScaleHit(c->r[1], percent);
+}
+}   // namespace
+
+extern "C" void msr_damage_hooks_install(void) {
+    // the handlers' push {r4-r11, lr} and mov r4, r0, the method tables' slots holding them, the flags' literal
+    const bool ours = rd32(PlayerDamage) == 0xE92D4FF0u && rd32(PlayerDamage + 4) == 0xE1A04000u &&
+                      rd32(EnemyDamage) == 0xE92D4FF0u && rd32(EnemyDamage + 4) == 0xE1A04000u &&
+                      rd32(PlayerLifeVtable + 0x8C) == PlayerDamage && rd32(EnemyLifeVtable + 0x8C) == EnemyDamage &&
+                      rd32(BossLifeVtable + 0x8C) == EnemyDamage && rd32(DifficultyKeepsWord) == DifficultyKeeps;
+    if (!ours) {
+        std::fprintf(stderr, "msr: damage multipliers: not this game's code, left out\n");
+        return;
+    }
+    if (!rt_add_call_hook(PlayerDamage, PlayerDamageHook) || !rt_add_call_hook(EnemyDamage, EnemyDamageHook))
+        std::fprintf(stderr, "msr: damage multipliers: no hook left\n");
+}
+
 // A save state was loaded: the objects found on the game's heaps are other ones now (or none), the calls queued meant
 // for the old ones.
 extern "C" void msr_cheats_reset(void) {
