@@ -72,6 +72,8 @@ struct PlayerSettings {
     bool infinite_energy = false;
     bool infinite_missiles = false; ///< Super Missiles and Power Bombs too
     bool infinite_aeion = false;
+    int damage_taken = 100;   ///< msr-native: percent of a hit's damage Samus takes (Cheats::DamageTakenChoices)
+    int damage_dealt = 100;   ///< msr-native: percent of a hit's damage enemies take (Cheats::DamageDealtChoices)
     int language = 1; ///< The game's text: a 3DS system language, one of Languages (msr-native)
     bool discord_presence = true; ///< msr-native: Discord Rich Presence (runtime/msr/discord.cpp)
     /// msr-native: 3DS mode, from the game's next start (Presentation::original). Never on by default, and no preset
@@ -135,6 +137,10 @@ inline constexpr float StereoDepthMin = .1f;
 /// Frame rate choices, as FrameRate::Choices.
 inline constexpr std::array<const char*, 5> FrameRateNames = {"30 FPS (original)", "60 FPS",
                                                               "90 FPS", "120 FPS", "144 FPS"};
+
+/// The damage multipliers' choices, as Cheats::DamageTakenChoices and DamageDealtChoices.
+inline constexpr std::array<const char*, 6> DamageTakenNames = {"25%", "50%", "75%", "100% (the game's)", "150%", "200%"};
+inline constexpr std::array<const char*, 6> DamageDealtNames = {"50%", "100% (the game's)", "150%", "200%", "300%", "400%"};
 
 /// Internal resolution choices, by factor (0 = match the window).
 inline constexpr std::array<const char*, 11> ResolutionNames = {

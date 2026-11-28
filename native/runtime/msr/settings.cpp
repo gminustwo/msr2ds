@@ -73,6 +73,10 @@ void PlayerSettings::Load(const std::string& path) {
     flag("infinite_energy", infinite_energy);
     flag("infinite_missiles", infinite_missiles);
     flag("infinite_aeion", infinite_aeion);
+    damage_taken = Cheats::DamageChoice(Cheats::DamageTakenChoices,
+                                        static_cast<int>(file.Number("General", "damage_taken", damage_taken)));
+    damage_dealt = Cheats::DamageChoice(Cheats::DamageDealtChoices,
+                                        static_cast<int>(file.Number("General", "damage_dealt", damage_dealt)));
     language = static_cast<int>(file.Number("General", "language", language));
     if (std::none_of(Languages.begin(), Languages.end(), [&](const Language& l) { return l.value == language; })) {
         language = 1;   // English
@@ -137,6 +141,8 @@ void PlayerSettings::Save(const std::string& path) const {
     flag("infinite_energy", infinite_energy);
     flag("infinite_missiles", infinite_missiles);
     flag("infinite_aeion", infinite_aeion);
+    number("damage_taken", damage_taken);
+    number("damage_dealt", damage_dealt);
     number("language", language);
     flag("discord_presence", discord_presence);
     flag("original_3ds", original_3ds);

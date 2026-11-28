@@ -1660,13 +1660,23 @@ std::string ImportSaves(const fs::path& from, fs::path& backup) {
     return {};
 }
 
-// Import saves...: the folder dialog, then the search on a worker thread; the overlay asks for the confirmation
+// The Android app has no folder dialog: its Find saves looks through the whole user folder, where a PC copies them
+// over USB (#76), leaving out the saves an import replaced (msr/save-backups).
+#ifdef __ANDROID__
+constexpr bool SavesFromUserFolder = true;
+#else
+constexpr bool SavesFromUserFolder = false;
+#endif
+
+// Import saves...: the folder dialog (Find saves: the user folder), then the search on a worker thread; the overlay
+// asks for the confirmation
 void ChooseSaves() {
     {
         std::scoped_lock lock{S.lock};
         if (S.playing || S.saves == Snapshot::Saves::Searching) return;
     }
-    const std::string chosen = BrowseFolder("Select the folder with your Samus Returns saves");
+    const std::string chosen =
+        SavesFromUserFolder ? Utf8(S.user) : BrowseFolder("Select the folder with your Samus Returns saves");
     if (chosen.empty()) return;
     std::fprintf(stderr, "launcher: saves: looking in %s\n", chosen.c_str());
     {
@@ -1680,14 +1690,24 @@ void ChooseSaves() {
     if (S.saves_worker.joinable()) S.saves_worker.join();
     S.saves_worker = std::thread([chosen] {
         fs::path around;
-        const std::vector<FoundSave> found = SavesFor(FromUtf8(chosen), around);
+        std::vector<FoundSave> found;
+        if (SavesFromUserFolder) {
+            found = FindSaves(FromUtf8(chosen));
+            found.erase(std::remove_if(found.begin(), found.end(), [](const FoundSave& s) { return s.backup; }), found.end());
+        } else {
+            found = SavesFor(FromUtf8(chosen), around);
+        }
         std::scoped_lock lock{S.lock};
         S.dirty = true;
         if (found.empty()) {
             std::fprintf(stderr, "launcher: saves: none found\n");
             S.saves = Snapshot::Saves::Failed;
-            S.saves_note = "No Samus Returns saves were found in " + chosen + ". Choose a Checkpoint or JKSM backup "
-                           "of the game, or the folder of a 3DS emulator (Citra, Lime3DS, Azahar) that has played it.";
+            S.saves_note = SavesFromUserFolder
+                ? "No Samus Returns saves were found in the user folder. Copy the save folder of a Checkpoint or JKSM "
+                  "backup, or of a 3DS emulator (Azahar, Citra, Lime3DS) that has played the game, anywhere into "
+                  "Android/data/io.github.gminustwo.msrnative/files/user, then Find saves again."
+                : "No Samus Returns saves were found in " + chosen + ". Choose a Checkpoint or JKSM backup "
+                  "of the game, or the folder of a 3DS emulator (Citra, Lime3DS, Azahar) that has played it.";
             return;
         }
         const FoundSave& save = found.front();
@@ -1700,11 +1720,13 @@ void ChooseSaves() {
                   Utf8(fs::path(around).make_preferred()) + ". ";
         S.saves_detail += std::to_string(save.files) + (save.files == 1 ? " save file" : " save files") +
                           ", last saved " + LocalTime(TimeOf(save.modified), "%Y-%m-%d %H:%M") + ".";
+        const char* const other = SavesFromUserFolder ? "take this one out of the user folder and Find saves again"
+                                                    : "choose its folder";
         if (found.size() == 2) {
-            S.saves_detail += " Another save folder is there too: to import it instead, choose its folder.";
+            S.saves_detail += " Another save folder is there too: to import it instead, " + std::string(other) + ".";
         } else if (found.size() > 2) {
             S.saves_detail += " " + std::to_string(found.size() - 1) +
-                              " other save folders are there too: to import one of them, choose its folder.";
+                              " other save folders are there too: to import one of them, " + other + ".";
         }
     });
 }

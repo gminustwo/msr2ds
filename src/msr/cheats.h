@@ -37,6 +37,22 @@ enum Flag : u32 {
 /// The flags chosen by the player.
 inline std::atomic<u32> enabled{0};
 
+/// Damage multipliers (msr-native: native/runtime/msr/cheats.cpp), in percent, 100 as the game has it. Taken: what a
+/// hit takes from Samus, for the hits the game's Hard and Fusion modes make harder (#90). Dealt: what a hit takes from
+/// an enemy, a boss or a Metroid; doors, their shields and blocks keep theirs (#96).
+inline std::atomic<int> damage_taken{100};
+inline std::atomic<int> damage_dealt{100};
+inline constexpr std::array<int, 6> DamageTakenChoices = {25, 50, 75, 100, 150, 200};
+inline constexpr std::array<int, 6> DamageDealtChoices = {50, 100, 150, 200, 300, 400};
+/// A multiplier from settings.ini: one of the choices, else 100
+template <std::size_t N>
+constexpr int DamageChoice(const std::array<int, N>& choices, int percent) {
+    for (const int c : choices) {
+        if (c == percent) return c;
+    }
+    return 100;
+}
+
 /// A randomizer runs (Randovania's, open-samus-returns-rando). It has a Fusion suit option of its
 /// own, read through calls it puts where FusionSuit rewrites the game, so FusionSuit stays off
 /// with it. Set when the game boots with a randomizer mod (msr/mods.h), or when the emulator finds

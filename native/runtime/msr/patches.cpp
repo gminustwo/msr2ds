@@ -242,6 +242,7 @@ extern "C" int msr_credits_showing(void) {
 // The words patchable.txt lists that native code built before them does not check: the recompiled functions holding
 // them are turned off (menu code only), so the interpreter runs them as the patches leave them, whichever native code
 // the player has. The words added since a release; a rebuilt module checks them itself, which changes nothing here.
+extern "C" void msr_damage_hooks_install(void);   // cheats.cpp
 extern "C" void msr_patches_module_loaded(void) {
     static constexpr u32 Unchecked[] = {
         0x4E30C8,   // Hard Mode from the start: a new file's Play (2026-11-03)
@@ -253,4 +254,5 @@ extern "C" void msr_patches_module_loaded(void) {
     ScaleContactMinimum();
     WatchCredits();
     msr_draw_lists_install();
+    msr_damage_hooks_install();
 }

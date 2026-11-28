@@ -55,7 +55,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - 4:3 mode (off by default): the 3DS's width with more of the level above and below, for 4:3 screens
 - HUD controls (turn off/on each element & change their size)
 - Texture Pack support
-- Cheats: Infinite energy, infinite missiles and bombs, unlimited Aeion
+- Cheats: Infinite energy, infinite missiles and bombs, unlimited Aeion, damage taken and dealt multipliers
 - Save states (experimental)
 - Bloom toggle
 - Camera zoom (try this out. It's fun)
@@ -203,7 +203,11 @@ for the app:
 4. Start the app: the launcher finds both. Play.
 
 The Back button opens the game's menu. Saves and settings are in the same user
-folder on the device. The app has no in-app update: install a newer APK over it,
+folder on the device, and so are game mods (`mods/game`) and texture packs
+(`mods/textures`, see [Your files](#your-files)). For saves from a 3DS (a
+Checkpoint or JKSM backup) or another emulator (Azahar, Citra, Lime3DS), copy its
+save folder anywhere into the user folder, then press **Find saves** on the
+launcher's Game tab. The app has no in-app update: install a newer APK over it,
 and the user folder stays.
 
 **On the SD card.** The launcher's Game tab has a **User folder** row: **Move to
@@ -235,6 +239,8 @@ Everything goes in the user folder (**Open the user folder** on the Game tab):
   AppImage if you make one
 - **macOS:** `~/Library/Application Support/msr-native/user`, or a `user/`
   folder beside `msr-native.app` if you make one
+- **Android:** `Android/data/io.github.gminustwo.msrnative/files/user`, on the
+  phone's storage or the SD card, reached from a PC over USB
 
 | What | Where, in the user folder |
 | --- | --- |
@@ -435,7 +441,9 @@ same `settings.ini`; LB and RB switch tabs.
 - **Textures:** texture packs (see [Texture packs](#texture-packs)).
 - **Cheats:** infinite energy, unlimited missiles (Super Missiles and Power Bombs
   too) and unlimited Aeion, kept full every frame. A save keeps what you have
-  when you save.
+  when you save. Damage taken (25% to 200%) scales the hits Samus takes, the
+  ones Hard and Fusion make harder. Damage dealt (50% to 400%) scales what her
+  hits take from enemies, bosses and Metroids; doors and blocks are left as they are.
 
 ## Saves
 
@@ -451,7 +459,10 @@ msr-native's user folder. It searches up to 12 folders deep for `profileN`
 folders with `.bmssv` files, preferring this game's title folder, then saves in
 use over backups, then the newest. After a confirmation that shows what it
 found, the import replaces all three files: the current ones are copied to
-`msr/save-backups/<date-time>/` first, and a failed import changes nothing.
+`msr/save-backups/<date-time>/` first, and a failed import changes nothing. The
+Android app has no folder picker: its **Find saves** searches the whole user
+folder the same way (leaving out `msr/save-backups`), so copy the saves anywhere
+into it first.
 **Open saves folder** shows where they are; you can also copy the three
 `profile` folders in yourself. Raw cartridge save dumps (`.sav` from GodMode9)
 are encrypted images, not these files: use Checkpoint or JKSM to back up saves

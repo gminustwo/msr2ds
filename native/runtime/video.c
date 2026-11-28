@@ -85,6 +85,7 @@ static PFN_vkExportMetalObjectsEXT export_metal;
 #endif
 int g_vk_attachment_none;   /* pica_vk.c: VK_ATTACHMENT_LOAD_OP_NONE and STORE_OP_NONE can be used (VK_KHR/EXT_load_store_op_none) */
 int g_vk_driver_id;         /* pica_vk.c: the device's VkDriverId (0: not known) */
+uint32_t g_vk_driver_version;   /* pica_vk.c: the device's driverVersion (Mesa's: VK_MAKE_VERSION of its release) */
 static VkImageView sc_views[MAX_IMAGES];
 static VkDeviceMemory stage_mem;
 static VkBuffer stage;
@@ -1039,6 +1040,7 @@ static int vk_open(int win_w, int win_h, int probe) {
     /* whose driver (pica_vk.c: ARM's gets the depth and stencil state in its pipelines). Vulkan 1.2's driver ID where the
        device has it, else the vendor: ARM's and Qualcomm's own drivers on the phones of before 1.2 (Mesa's report 1.2+) */
     g_vk_driver_id = 0;
+    g_vk_driver_version = pp.driverVersion;
     if (pp.apiVersion >= VK_API_VERSION_1_2 && inst_version >= VK_API_VERSION_1_1) {
         PFN_vkGetPhysicalDeviceProperties2 props2 = (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties2");
         VkPhysicalDeviceDriverProperties drv = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };

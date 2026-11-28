@@ -548,6 +548,8 @@ void PlayerSettings::Publish() const {
                       (s.infinite_energy ? Cheats::InfiniteEnergy : 0u) |
                       (s.infinite_missiles ? Cheats::InfiniteMissiles : 0u) |
                       (s.infinite_aeion ? Cheats::InfiniteAeion : 0u);
+    Cheats::damage_taken = Cheats::DamageChoice(Cheats::DamageTakenChoices, s.damage_taken);
+    Cheats::damage_dealt = Cheats::DamageChoice(Cheats::DamageDealtChoices, s.damage_dealt);
 }
 
 Overlay::Overlay() {
@@ -2086,6 +2088,22 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             player_changed |= OnOff("##aeion", &p.infinite_aeion);
             Note("Kept full every frame. Missiles include Super Missiles and Power Bombs. A save "
                  "keeps what you have when you save.");
+#ifdef MSR_NATIVE
+            const auto damage = [&](const char* id, int& percent, const auto& choices, const auto& names) {
+                int at = static_cast<int>(std::find(choices.begin(), choices.end(), percent) - choices.begin());
+                if (ImGui::Combo(id, &at, names.data(), static_cast<int>(names.size())) &&
+                    at < static_cast<int>(choices.size())) {
+                    percent = choices[at];
+                    player_changed = true;
+                }
+            };
+            row("Damage taken");
+            damage("##damagetaken", p.damage_taken, Cheats::DamageTakenChoices, DamageTakenNames);
+            row("Damage dealt");
+            damage("##damagedealt", p.damage_dealt, Cheats::DamageDealtChoices, DamageDealtNames);
+            Note("Taken: what a hit takes from Samus, for the hits that Hard and Fusion make harder. Dealt: what "
+                 "Samus's hits take from enemies, bosses and Metroids. 100% is the game's own.");
+#endif
             end_tab_item();
         }
         if (l.report_tab && tab_item("Report", 7)) {
@@ -2406,7 +2424,13 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                 Act(OverlayAction::Kind::LauncherImportCancel);
             }
         } else {
-#ifndef __ANDROID__   // msr-native's Android app: no dialogs or folders to open (a PC copies the saves over USB)
+#ifdef __ANDROID__   // msr-native's Android app: no dialogs or folders to open; Find saves looks in the user folder (#76)
+            ImGui::BeginDisabled(l.saves == Saves::Searching);
+            if (ImGui::Button("Find saves###saves_a", {-FLT_MIN, 0.f})) {
+                Act(OverlayAction::Kind::LauncherImportSaves);
+            }
+            ImGui::EndDisabled();
+#else
             ImGui::BeginDisabled(l.saves == Saves::Searching);
             if (l.can_browse) {
                 if (ImGui::Button("Import saves...###saves_a", {half, 0.f})) {
@@ -2429,8 +2453,13 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                 Note("From a 3DS (a Checkpoint or JKSM backup) or another emulator (Citra, Lime3DS, Azahar): "
                      "choose the folder they are in.");
             } else {
+#ifdef __ANDROID__
+                Note("From a 3DS (a Checkpoint or JKSM backup) or another emulator (Azahar, Citra, Lime3DS): copy "
+                     "its save folder anywhere into the user folder over USB, then Find saves.");
+#else
                 Note(("From a 3DS or another emulator: copy its profile0, profile1 and profile2 folders into " +
                       l.saves_folder + ".").c_str());
+#endif
             }
         }
     }
