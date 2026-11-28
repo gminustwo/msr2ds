@@ -121,6 +121,7 @@ static int gpu_vs = 1;
    register arrays, a shader old Adreno compilers choke on: #53, an Adreno 640 crashing at the first new draws). Azahar
    has no GPU interpreter at all. On Android; PWR_VK_GPU_INTERP=1 or 0 forces it either way. */
 extern int g_vk_driver_id;   /* video.c */
+extern uint32_t g_vk_driver_version;   /* video.c */
 static int static_ds, no_interp;
 /* The depth targets' format (init): D32_SFLOAT_S8_UINT where the GPU has it, else D24_UNORM_S8_UINT (Adreno 6xx has
    only that one with stencil, and Azahar uses it there), else D32_SFLOAT without the stencil test. Up to 2.0.8 a GPU
@@ -1476,7 +1477,15 @@ static int init(void) {
     if (video_vk(&phys, &dev, &queue, &qfam)) return -1;
     {   /* the phones' drivers' ways (static_ds, no_interp), before the saved pipelines' keys are read */
         const char *e = getenv("PWR_VK_STATIC_DS");
-        static_ds = g_vk_rp || (e ? atoi(e) != 0 : g_vk_driver_id == VK_DRIVER_ID_ARM_PROPRIETARY);
+        /* RADV from Mesa 26.3 on: a draw with the depth state as dynamic state crashed inside the driver
+           (#86, #91, #92, 2026-11: SIGSEGV in vkCmdDrawIndexed at the first 3D draw, on Renoir, an RX 6700 XT and an
+           RX 7700S, all Mesa 26.3.1; 26.2 is fine; other projects saw the same and got by with the state in the
+           pipelines). PWR_VK_STATIC_DS=0 or 1 decides on any driver. */
+        const int radv_263 = g_vk_driver_id == VK_DRIVER_ID_MESA_RADV && g_vk_driver_version >= VK_MAKE_VERSION(26, 3, 0);
+        static_ds = g_vk_rp || (e ? atoi(e) != 0 : g_vk_driver_id == VK_DRIVER_ID_ARM_PROPRIETARY || radv_263);
+        if (radv_263 && !e && !g_vk_rp)
+            fprintf(stderr, "pica_vk: RADV %u.%u: the depth and stencil state in the pipelines (its dynamic state crashed in 26.3)\n",
+                    g_vk_driver_version >> 22, (g_vk_driver_version >> 12) & 0x3ff);
 #ifdef __ANDROID__
         no_interp = 1;
 #endif
