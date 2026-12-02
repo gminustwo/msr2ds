@@ -29,7 +29,9 @@
 #include "input.h"
 #include "log.h"
 #include "msr/msr.h"
+#include "vk_diag.h"
 #include <SDL_filesystem.h>
+#include <SDL_messagebox.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -410,9 +412,33 @@ static void long_frames(double t) {
     lf_now.samples++;
 }
 
+/* The GPU was lost (vk_diag.h): the session ends here, once, from the main thread after its loop or from the watchdog when
+   the graphics driver holds the main thread (#101: a GTX 650 lost in play; NVIDIA's wait for the last frame never returned
+   and the game stayed frozen until it was ended by hand). The log's last line, a word to the player, and out: nothing of
+   the game is left to save (it writes its saves itself), and its threads may be stuck in the driver. */
+static void gpu_lost_end(const char *how, int message) {
+    static volatile int once;
+    if (__sync_lock_test_and_set(&once, 1)) return;
+    fprintf(stderr, "native: the GPU was lost: the game ends\n");
+    static const char text[] =
+        "The graphics card stopped responding and its driver reset it (Vulkan's \"device lost\"). The game can't go on "
+        "from there, so it ends here.\n\n"
+        "This can come from the graphics card running out of memory (a texture pack at a high internal resolution on a "
+        "card with little memory), a card running too hot or overclocked, or its driver: an update can help.\n\n"
+        "If it happens again, please report it at github.com/gminustwo/msr2ds/issues with this session's log (the "
+        "user/logs folder).";
+    const int quiet = getenv("PWR_NO_MESSAGE_BOX") != NULL;   /* (tests: the message in the log instead) */
+    if (message && quiet) fprintf(stderr, "native: (the message, left out: PWR_NO_MESSAGE_BOX) %s\n", text);
+    log_finish(how);   /* the log's last line (log.c) */
+    fflush(NULL);
+    if (message && !quiet) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "msr-native: the graphics stopped", text, NULL);
+    _exit(1);
+}
+
 static void *watchdog(void *arg) {
     (void)arg;
     double told[STAGE_COUNT] = { 0 }; int times[STAGE_COUNT] = { 0 };
+    double gpu_lost_at = 0;
     for (;;) {   /* every 25 ms: the long-frame samples; the stage checks below count in seconds */
 #ifdef _WIN32
         Sleep(25);
@@ -422,6 +448,19 @@ static void *watchdog(void *arg) {
         const double t = now_s();
         log_tick();   /* the log's lines so far, to its writer every 100 ms (log.c) */
         if (g_booted) long_frames(t);
+        {   /* the GPU lost and the session not over 6 s later: the driver holds the main thread (gpu_lost_end) */
+            const char *lost = vk_diag_lost_where();
+            if (lost && !gpu_lost_at) gpu_lost_at = t;
+            if (lost && t - gpu_lost_at >= 6.0) {
+                char how[256];
+                snprintf(how, sizeof how, "the GPU was lost (seen by %s), and its driver kept the game from closing", lost);
+#ifdef _WIN32
+                gpu_lost_end(how, 1);
+#else
+                gpu_lost_end(how, 0);   /* (SDL's message box from this thread: Windows only) */
+#endif
+            }
+        }
         for (int i = 0; i < STAGE_COUNT; i++) {
             const char *w = stages[i].what; const double since = stages[i].since;
             if (!w) continue;
@@ -1055,6 +1094,13 @@ int main(int argc, char **argv) {
                             (unsigned long long)ms.ullTotalPageFile >> 20);
             }
 #endif
+            {   /* the GPU's own memory: this program's use and the driver's budget (#101: a 2 GB card lost in play with an HD
+                   texture pack; whether its memory had run out could not be told) */
+                uint64_t used, budget, size;
+                if (video_gpu_memory(&used, &budget, &size))
+                    fprintf(stderr, "native: graphics memory: this program %llu MB of the GPU's %llu MB (the driver's budget for it %llu MB)\n",
+                            (unsigned long long)(used >> 20), (unsigned long long)(size >> 20), (unsigned long long)(budget >> 20));
+            }
             fflush(stderr);   /* the block, in one write (log_buffered) */
             block_t0 = t; block_swaps = g_gsp_top_swaps; block_max_ms = 0; memset(block_over, 0, sizeof block_over);
             told_underruns = underruns; told_fails = fails;
@@ -1093,6 +1139,7 @@ int main(int argc, char **argv) {
     const char *how = *done ? "the game's main returned" : g_exit == MSR_EXIT_RESTART ? "Restart: the game starts again"
                       : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : lost ? lost_how : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
+    if (vk_diag_lost_where()) gpu_lost_end(how, 1);   /* (no shutdown: the driver may never let go of it) */
     video_shutdown();
     msr_discord_stop();   /* the Discord presence cleared */
     msr_report_stop();    /* a bug report under way stopped (msr/launcher.cpp) */

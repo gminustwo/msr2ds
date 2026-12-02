@@ -80,12 +80,17 @@ static const char *address_type(VkDeviceFaultAddressTypeEXT t) {
 }
 #endif
 
+static const char *volatile lost_where;
+const char *vk_diag_lost_where(void) { return lost_where; }
+
 void vk_diag_lost(const char *where) {
     static volatile int once;
     if (__sync_lock_test_and_set(&once, 1)) return;
+    lost_where = where;
     fprintf(stderr, "video: the GPU was lost (seen by %s): what it was doing\n", where);
+    const int test = !strncmp(where, "a test", 6);   /* (PWR_TEST_GPU_LOST: the device is not lost, the driver not asked) */
 #ifdef VK_EXT_device_fault
-    if (get_fault && d_dev) {
+    if (get_fault && d_dev && !test) {
         VkDeviceFaultCountsEXT counts = { .sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT };
         VkResult r = get_fault(d_dev, &counts, NULL);
         if (r == VK_SUCCESS || r == VK_INCOMPLETE) {
@@ -108,7 +113,7 @@ void vk_diag_lost(const char *where) {
         }
     }
 #endif
-    if (get_checkpoints && d_queue) {
+    if (get_checkpoints && d_queue && !test) {
         VkCheckpointDataNV cp[32];
         uint32_t n = 0;
         get_checkpoints(d_queue, &n, NULL);
@@ -125,5 +130,6 @@ void vk_diag_lost(const char *where) {
             fputc('\n', stderr);
         }
     }
+    fprintf(stderr, "video: there is no way back from a lost GPU: the game ends\n");
     fflush(stderr);
 }
