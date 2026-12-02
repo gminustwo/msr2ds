@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include "dump.h"
 #include "ini.h"
 #include "log.h"
 #include "msr.h"
@@ -208,6 +209,8 @@ extern "C" int msr_settings_language(void) {
 }
 
 extern "C" int msr_settings_region(void) {
+    if (g_release == MSR_EUROPE) return 2;   // the European and Japanese games: their own region (cfg's codes)
+    if (g_release == MSR_JAPAN) return 0;
     const int language = msr_settings_language();
     for (const auto& l : MSR::Languages) {
         if (l.value == language) return l.european ? 2 : 1;   // Europe, else the game's own (USA)

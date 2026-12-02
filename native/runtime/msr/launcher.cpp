@@ -1,6 +1,6 @@
 // msr-native's launcher: what the program shows when it is started on its own (no options). It is the settings menu
 // (src/msr/overlay.cpp, the same as in play) with Play, the game file and the native code on its Game tab:
-//   - the game file: the player's decrypted Samus Returns (USA) dump, typed in or chosen with the system's file dialog,
+//   - the game file: the player's decrypted Samus Returns dump (USA or Europe), typed in or chosen with the system's file dialog,
 //     kept in user/msr/game-path.txt;
 //   - the native code: the game's code recompiled from that dump (tools/msr/recomp/build_module.py, shipped in recomp/),
 //     built once into user/msr/recomp/. The build tools (Python on Windows, or on Linux when the system has none; Zig;
@@ -654,7 +654,19 @@ std::string CheckGame(const std::string& path) {
     if (fs::file_size(p, e) < (16u << 20)) return "This file is too small to be the game.";
     DumpFile* d = dump_open(path.c_str());   // a compressed one (.zcci) must be whole: its frames' table is at the end
     if (!d) return "This file cannot be read (a compressed game file that is damaged or incomplete?).";
+    unsigned char h[0x200];
+    std::uint64_t ncch = 0;
+    int plain = 0;
+    const bool read = dump_ncch(d, h, &ncch, &plain) == 0;
     dump_close(d);
+    if (!read) return "This is not a 3DS game file.";
+    std::uint64_t program = 0;
+    for (int i = 7; i >= 0; i--) program = program << 8 | h[0x118 + i];
+    const int release = dump_release_of(program);
+    if (release < 0) return "This is another 3DS game, not Metroid: Samus Returns.";
+    if (!plain) return "This game file is encrypted: decrypt it first (the readme says how).";
+    if (release == MSR_JAPAN) return "The Japanese release isn't supported yet: choose the USA or European one.";
+    g_release = release;   // (the native code must be built from this release: CheckCode)
     return {};
 }
 
@@ -750,6 +762,15 @@ void CheckCode() {
         const std::string runtime = JsonValue(json, "runtime_sha256"), built = JsonValue(json, "built");
         code = runtime == MSR_AOT_RUNTIME_SHA256 ? Code::Ready : Code::Outdated;
         if (!built.empty()) note = "Built " + built + (code == Code::Ready ? "." : " for another version of msr-native.");
+        // made from the game file's release (USA, Europe, Japan): another's code does not fit it (the game refuses it,
+        // dispatch.cpp). Built before msr-native knew more than one: the USA release's
+        const std::string made = JsonValue(json, "program_id");
+        const int made_for = made.empty() ? MSR_USA : dump_release_of(std::strtoull(made.c_str(), nullptr, 16));
+        if (code == Code::Ready && made_for != g_release) {
+            code = Code::OtherGame;
+            note = std::string("Built from the ") + dump_release_name(made_for) + " release; your game file is the " +
+                   dump_release_name(g_release) + " one.";
+        }
     }
 #ifndef __ANDROID__
     if (code == Code::Ready) WriteDirect();   // the game can start: the program that starts it without the launcher
@@ -1032,10 +1053,13 @@ void MovePlace() {
 void SetGame(const std::string& path) {
     const std::string p = Trim(path);
     WriteText(S.user / "msr" / "game-path.txt", p + "\n");
-    std::scoped_lock lock{S.lock};
-    S.game = p;
-    S.game_note = CheckGame(p);
-    S.dirty = true;
+    {
+        std::scoped_lock lock{S.lock};
+        S.game = p;
+        S.game_note = CheckGame(p);
+        S.dirty = true;
+    }
+    CheckCode();   // (the native code may be another release's)
 }
 
 // ---- the build (a worker thread) ----
@@ -1323,6 +1347,10 @@ HWND DialogOwner() {   // the launcher's window, so the dialog stays in front of
 }
 #endif
 
+// the file dialog's title: the releases msr-native runs
+#define DUMP_TITLE "Metroid: Samus Returns (USA or Europe), decrypted"
+constexpr const char* DumpTitle = DUMP_TITLE;
+
 std::string Browse(const std::string& current) {
 #ifdef _WIN32
     wchar_t file[4096] = L"";
@@ -1334,7 +1362,8 @@ std::string Browse(const std::string& current) {
     of.lpstrFilter = L"3DS game dumps (*.3ds, *.cci, *.cxi, *.zcci, *.zcxi)\0*.3ds;*.cci;*.cxi;*.zcci;*.zcxi\0All files\0*.*\0";
     of.lpstrFile = file;
     of.nMaxFile = 4096;
-    of.lpstrTitle = L"Metroid: Samus Returns (USA), decrypted";
+    const std::wstring title = Wide(DumpTitle);
+    of.lpstrTitle = title.c_str();
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&of) ? Narrow(file) : std::string{};
 #elif defined(__APPLE__)
@@ -1344,7 +1373,7 @@ std::string Browse(const std::string& current) {
         for (char c : text) q += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
         return q + "\"";
     };
-    std::string script = "POSIX path of (choose file with prompt " + quote("Metroid: Samus Returns (USA), decrypted") +
+    std::string script = "POSIX path of (choose file with prompt " + quote(DumpTitle) +
                          " of type {\"3ds\", \"cci\", \"cxi\", \"zcci\", \"zcxi\"}";
     std::error_code e;
     const fs::path folder = FromUtf8(current).parent_path();
@@ -1360,7 +1389,7 @@ std::string Browse(const std::string& current) {
 #else
     (void)current;
     const char* cmd = std::system("command -v zenity >/dev/null 2>&1") == 0
-        ? "env -u LD_LIBRARY_PATH zenity --file-selection --title='Metroid: Samus Returns (USA), decrypted' "
+        ? "env -u LD_LIBRARY_PATH zenity --file-selection --title='" DUMP_TITLE "' "
           "--file-filter='3DS game dumps | *.3ds *.cci *.cxi *.zcci *.zcxi' --file-filter='All files | *' 2>/dev/null"
         : "env -u LD_LIBRARY_PATH kdialog --getopenfilename . '*.3ds *.cci *.cxi *.zcci *.zcxi' 2>/dev/null";
     FILE* p = popen(cmd, "r");
@@ -1462,7 +1491,7 @@ struct FoundSave {
     int files = 0;                   // profileN folders with the game's files
     fs::file_time_type modified = fs::file_time_type::min();   // the newest file (libstdc++'s file_clock starts in
                                                                // 2174: today is negative, below a zero time_point)
-    bool this_game = false;          // under the game's title folder (an emulator's 001bb200, Checkpoint's 0x01BB2)
+    bool this_game = false;          // under the game's title folder (an emulator's 001bb200, Checkpoint's 0x01BB2; Europe 001bfb00, 0x01BFB)
     bool backup = false;             // in a launcher's save-backups folder: saves an import replaced
 };
 
@@ -1539,7 +1568,9 @@ std::vector<FoundSave> FindSaves(const fs::path& start) {
     const auto add = [&](FoundSave save) {
         if (Inside(save.folder, own)) return;
         const std::string where = Lower(Utf8(save.folder));
-        save.this_game = where.find("001bb200") != std::string::npos || where.find("0x01bb2") != std::string::npos;
+        save.this_game = false;
+        for (const char* id : {"001bb200", "0x01bb2", "001bfb00", "0x01bfb"})   // the USA and European releases'
+            save.this_game = save.this_game || where.find(id) != std::string::npos;
         save.backup = where.find("save-backups") != std::string::npos;
         found.push_back(std::move(save));
     };
@@ -2698,7 +2729,7 @@ std::string IssueBody(const ReportFields& f, const std::vector<std::string>& lin
     body += "\n### Your setup\n\n" + or_none(f.setup) +
             "\n\n### Screenshots or video\n\n" + or_none(f.media) +
             "\n\n### Before you send it\n\n"
-            "- [x] I'm playing my own decrypted dump of the USA release (CTR-P-A9AE)\n"
+            "- [x] I'm playing my own decrypted dump of the USA or European release (CTR-P-A9AE, CTR-P-A9AP)\n"
             "- [x] The log I attached is from the play session where the problem happened, not from a later start of "
             "the game (I checked its date and time)\n\n"
             "<sub>Sent from msr2ds's REPORT tab, in " + std::string(S.in_game ? "the game's menu" : "the launcher") +

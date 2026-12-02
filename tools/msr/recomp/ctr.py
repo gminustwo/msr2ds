@@ -5,6 +5,7 @@ Usage: python tools/msr/recomp/ctr.py <dump> <output-dir>
 Writes code.bin, exheader.bin and layout.json. Game code: keep the output out of Git and
 packages (build-windows/ is ignored).
 """
+import hashlib
 import json
 import pathlib
 import struct
@@ -54,9 +55,11 @@ def read_game(path):
         ncch = f.read(MEDIA_UNIT)
         if ncch[0x100:0x104] != b'NCCH':
             raise ValueError('no NCCH partition')
-        if not ncch[0x188 + 7] & 0x4:
-            raise ValueError('the dump is encrypted')
         exheader = f.read(0x800)
+        # decrypted: the NoCrypto flag, or (some tools decrypt without setting it) an ExHeader that has the SHA-256
+        # the NCCH header gives for its plain text
+        if not ncch[0x188 + 7] & 0x4 and hashlib.sha256(exheader[:0x400]).digest() != ncch[0x160:0x180]:
+            raise ValueError('the dump is encrypted')
         exefs_offset = struct.unpack_from('<I', ncch, 0x1A0)[0] * MEDIA_UNIT
         f.seek(ncch_offset + exefs_offset)
         exefs_header = f.read(0x200)

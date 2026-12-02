@@ -272,7 +272,7 @@ struct ModsSnapshot {
 /// Game tab starts with Play, the game file and the native code (the game's code recompiled from
 /// the player's dump). Built and applied on the launcher's thread.
 struct LauncherSnapshot {
-    enum class Code { Missing, Ready, Outdated, Building, Failed };
+    enum class Code { Missing, Ready, Outdated, Building, Failed, OtherGame };
     bool active = false;     ///< The menu is the launcher (no game running)
     std::string version;     ///< "msr-native 0.1.0"
     std::string game;        ///< The dump's path, empty when none was chosen

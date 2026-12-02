@@ -4,9 +4,9 @@ The launcher runs this (Game tab, "Recompiled code"): any build of the port, the
 included, can then run Samus Returns' code natively instead of on the JIT, while the package
 itself holds no code from the game. The steps, like Woohoo! Flight School's pipeline:
 
-  1. check    the dump: a decrypted Samus Returns (USA) whose game code has the SHA-256 the
-              recompiler's tables were made for (patchable.txt, extra_entries.txt, the port's
-              patches); anything else is refused
+  1. check    the dump: a decrypted Samus Returns (USA or Europe) whose game code has the
+              SHA-256 the recompiler's tables were made for (patchable.txt, extra_entries.txt,
+              the port's patches); anything else is refused
   2. extract  the decompressed ExeFS .code and the ExHeader (ctr.py)
   3. analyze  find the code and recompile it to C++ (analyze.py, generate.py), with the timing
               table built from the emulator's own ARM11 cycle model (ticks.cpp)
@@ -64,9 +64,14 @@ RUNTIME = REPO / 'src' / 'core' / 'arm' / 'msr_aot'
 A64 = RUNTIME / 'a64'  # <emmintrin.h>/<xmmintrin.h> for AArch64 (msr_sse_a64.h)
 sys.path.insert(0, str(HERE))
 
-PROGRAM_ID = '00040000001BB200'
-# Metroid: Samus Returns (USA), the decompressed ExeFS .code.
-CODE_SHA256 = '669090e6caeef405aaf4d2b884749460f8f0b868ecd158c7f1943ac235c102c6'
+# The releases the recompiler's tables fit (patchable.txt, extra_entries.txt, the port's patches): by program id, the
+# release's name and the SHA-256 of its decompressed ExeFS .code. The European game's code is the North American one's
+# with 22 bytes changed (none at an address the tables name), so the same tables serve it.
+RELEASES = {
+    '00040000001BB200': ('USA', '669090e6caeef405aaf4d2b884749460f8f0b868ecd158c7f1943ac235c102c6'),
+    '00040000001BFB00': ('Europe', '41ec2b6ac078aed182dfae809aec2d0fce899009a705cec6fabc816e3abc1c31'),
+}
+JAPAN = '00040000001BFC00'
 STEPS = 5
 WINDOWS = os.name == 'nt'
 MACOS = sys.platform == 'darwin'
@@ -277,12 +282,16 @@ def check_dump(dump):
         raise BuildError('Not a 3DS game dump (%s).' % error)
     except (OSError, struct.error) as error:
         raise BuildError('The dump could not be read (%s).' % error)
-    if layout['program_id'] != PROGRAM_ID:
-        raise BuildError('This is not Metroid: Samus Returns (USA): program %s.' % layout['program_id'])
+    if layout['program_id'] == JAPAN:
+        raise BuildError('The Japanese release isn\'t supported yet: use the USA or European one.')
+    if layout['program_id'] not in RELEASES:
+        raise BuildError('This is not Metroid: Samus Returns (USA or Europe): program %s.' % layout['program_id'])
+    name, expected = RELEASES[layout['program_id']]
     digest = hashlib.sha256(code).hexdigest()
-    if digest != CODE_SHA256:
-        raise BuildError('This dump\'s game code is not the version the recompiler supports '
-                         '(SHA-256 %s...). A modified or damaged dump?' % digest[:16])
+    if digest != expected:
+        raise BuildError('This dump\'s game code is not the version of the %s release the recompiler supports '
+                         '(SHA-256 %s...). A modified or damaged dump?' % (name, digest[:16]))
+    log('Metroid: Samus Returns, the %s release (program %s)' % (name, layout['program_id']))
     return code, exheader, layout
 
 
@@ -395,7 +404,9 @@ def install(work, user, compiler, objects, stats, args, started):
         'target': kind,
         'runtime_sha256': runtime_sha256(kind),
         'recipe_sha256': recipe_sha256(kind),
-        'code_sha256': CODE_SHA256,
+        'program_id': args.program_id,
+        'release': RELEASES[args.program_id][0],
+        'code_sha256': RELEASES[args.program_id][1],
         'compiler': compiler.version(),
         'built': time.strftime('%Y-%m-%d %H:%M:%S'),
         'seconds': round(time.time() - started),
@@ -436,6 +447,7 @@ def build(args):
 
     emit('step', 1, STEPS, 'Checking the dump')
     code, exheader, layout = check_dump(args.dump)
+    args.program_id = layout['program_id']   # (module.json: the launcher checks the game file is the same release)
     emit('step', 2, STEPS, 'Reading the game code')
     emit('step', 3, STEPS, 'Recompiling the game code')
     stats = generate_code(work, code, exheader, layout, extras, compiler)
