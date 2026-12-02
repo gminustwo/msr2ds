@@ -2261,7 +2261,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
     // The native code: the game's code recompiled from the game file, built once
     Label("Native code", label_width);
     static constexpr const char* states[] = {"Not built yet", "Ready", "Built by another version: rebuild it",
-                                             "Building...", "The build failed"};
+                                             "Building...", "The build failed", "Built from another release: rebuild it"};
     const ImVec4 color = l.code == Code::Ready ? good : l.code == Code::Building ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : bad;
     ImGui::PushTextWrapPos(0.f);
     ImGui::TextColored(color, "%s", states[static_cast<int>(l.code)]);

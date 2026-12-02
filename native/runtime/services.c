@@ -5,6 +5,7 @@
 #include "input.h"
 #include "state.h"
 #include "msr/msr.h"
+#include "dump.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -85,6 +86,20 @@ static void apt_handle(KThread *t, uint32_t *cmd, KObject *s) {
 }
 
 /* ---- cfg:u: system configuration blocks ---- */
+/* the console's country (cfg's codes): the USA for the North American game (as the emulator-based 1.x left it, its
+   European languages included), Japan for the Japanese one, and for the European one the language's own */
+static int country(void) {
+    if (g_release == MSR_JAPAN) return 1;
+    if (g_release != MSR_EUROPE) return 49;
+    switch (msr_settings_language()) {
+    case 2: return 77;    /* French: France */
+    case 3: return 78;    /* German: Germany */
+    case 4: return 83;    /* Italian: Italy */
+    case 5: return 105;   /* Spanish: Spain */
+    case 8: return 94;    /* Dutch: the Netherlands */
+    default: return 110;  /* English: the United Kingdom */
+    }
+}
 static void cfg_block(uint32_t id, uint8_t *out, uint32_t size) {
     memset(out, 0, size);
     switch (id) {
@@ -93,7 +108,7 @@ static void cfg_block(uint32_t id, uint8_t *out, uint32_t size) {
         memcpy(out, st, size < sizeof st ? size : sizeof st); return;
     }
     case 0x000A0002: out[0] = (uint8_t)msr_settings_language(); return;   /* language: the launcher's (English by default) */
-    case 0x000B0000: if (size >= 4) { out[2] = 0; out[3] = 49; } return; /* country: USA (49), no province */
+    case 0x000B0000: if (size >= 4) { out[2] = 0; out[3] = (uint8_t)country(); } return;   /* country, no province */
     case 0x000A0000: { const char *n = "PWR"; for (int i = 0; n[i] && 2u * (uint32_t)i + 1 < size; i++) out[2 * i] = (uint8_t)n[i]; return; }   /* username (UTF-16) */
     case 0x000A0001: if (size >= 2) { out[0] = 1; out[1] = 1; } return;   /* birthday: month, day */
     case 0x00070001: out[0] = 1; return;                               /* sound output: stereo */
@@ -116,8 +131,8 @@ static void cfg_handle(KThread *t, uint32_t *cmd, KObject *s) {
         cfg_block(blk, g_mem + ptr, size);
         k_trace("cfg: GetConfigInfoBlk2 %08x size %u", blk, size);
         cmd[0] = HDR(1, 1, 2); cmd[1] = RES_OK; cmd[2] = (size << 4) | 0xC; cmd[3] = ptr; return; }
-    /* the region: USA, or Europe for German, Italian and Dutch, the languages the game shows only there (the country
-       stays USA, as the emulator-based 1.x left it) */
+    /* the region: the game's own; for the North American game Europe with German, Italian and Dutch, the languages it
+       shows only there (msr_settings_region) */
     case 0x02: cmd[0] = HDR(2, 2, 0); cmd[1] = RES_OK; cmd[2] = (uint32_t)msr_settings_region(); return;   /* SecureInfoGetRegion */
     case 0x03: cmd[0] = HDR(3, 3, 0); cmd[1] = RES_OK; cmd[2] = 0x12345678; cmd[3] = 0x9abcdef0 & 0xffff; return;   /* GenHashConsoleUnique */
     case 0x04: cmd[0] = HDR(4, 2, 0); cmd[1] = RES_OK; cmd[2] = msr_settings_region() == 1; return;   /* GetRegionCanadaUSA */

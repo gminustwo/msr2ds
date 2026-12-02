@@ -234,11 +234,17 @@ extern "C" void rt_set_entries_file(const char* path) {
     }
 }
 
-extern "C" int rt_module_load(const char* path) {
+extern "C" int rt_module_load(const char* path, const uint8_t text_sha256[32]) {
 #ifdef _WIN32
     const int wide = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
     std::wstring wpath(static_cast<size_t>(wide), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), wide);
+    // the whole path: a relative one is looked for beside the program first (the search order), so a user folder
+    // elsewhere (MSR_NATIVE_HOME, the launcher's in LOCALAPPDATA) loaded the library of the one beside the program
+    if (const DWORD n = GetFullPathNameW(wpath.c_str(), 0, nullptr, nullptr)) {
+        std::wstring full(n, L'\0');
+        if (GetFullPathNameW(wpath.c_str(), n, full.data(), nullptr)) wpath = full.c_str();
+    }
     HMODULE lib = LoadLibraryExW(wpath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!lib) {
         std::fprintf(stderr, "native: cannot load %s (error %lu)\n", path, GetLastError());
@@ -261,6 +267,18 @@ extern "C" int rt_module_load(const char* path) {
         module->ctx_size != sizeof(MsrAot::Ctx) ||
         std::strncmp(module->runtime_sha256, MSR_AOT_RUNTIME_SHA256, 64) != 0) {
         std::fprintf(stderr, "native: %s was built for another version of the recompiler\n", path);
+        module = nullptr;
+        return -1;
+    }
+    // made from this dump's code: another release's (USA, Europe, Japan) would run its own instructions over this one's
+    if (module->code_sha256 && std::memcmp(module->code_sha256, text_sha256, 32) != 0) {
+        char made[17], here[17];
+        for (int i = 0; i < 8; ++i) {
+            std::snprintf(made + 2 * i, 3, "%02x", module->code_sha256[i]);
+            std::snprintf(here + 2 * i, 3, "%02x", text_sha256[i]);
+        }
+        std::fprintf(stderr, "native: %s was built from another game file's code (SHA-256 %s..., this one's %s...): build the "
+                     "native code again in the launcher\n", path, made, here);
         module = nullptr;
         return -1;
     }

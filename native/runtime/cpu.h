@@ -67,7 +67,8 @@ void rt_quiet_range(uint32_t lo, uint32_t hi);
 int rt_add_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* another one: up to 32 (0 when full) */
 void rt_set_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* fn runs on entry to the ARM function at pc, before it */  /* code placed there on purpose: interpreted without being listed */
 int rt_interpret_step(CPU *c);                 /* interp_full.c: one ARM/Thumb instruction; 1 = SVC, -1 = unknown */
-int rt_module_load(const char *path);          /* 0 when loaded and it fits this runtime */
+int rt_module_load(const char *path, const uint8_t text_sha256[32]);   /* 0 when loaded, it fits this runtime and it was
+                                                                           made from this code (the dump's text) */
 int rt_has_code(uint32_t pc);                  /* an entry point for pc (bit 0: Thumb) */
 /* a game mod changed the code at base (as the dump had it, as the mod left it): the recompiled functions covering the
    changed words are turned off, so the fallback interpreter runs them */

@@ -113,7 +113,7 @@ launcher (src/citra_qt/msr_recomp.cpp)
        Linux:   the system's python3 (else python-build-standalone), Zig 0.15.2, capstone 5.0.9
      build_module.py --setup-kit unpacks Zig (other systems' C libraries removed) and capstone
   2. build_module.py --dump <rom> --user <user> --kit <kit>
-       check    title 00040000001BB200 and the SHA-256 of the decompressed .code
+       check    title 00040000001BB200 (USA) or 00040000001BFB00 (Europe), and the SHA-256 of the decompressed .code
        extract  ctr.py
        analyze  analyze.py + generate.py; ticks.cpp compiled with the kit's compiler
        compile  every shard with `zig c++` (-O1, x86-64-v2, no exceptions or RTTI), in parallel

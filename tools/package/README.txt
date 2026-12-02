@@ -7,7 +7,7 @@ Nothing of the game comes with this program.
 
 You need
 --------
-- A decrypted dump of Metroid: Samus Returns (USA): a .3ds, .cci or .cxi file, or one
+- A decrypted dump of Metroid: Samus Returns, the USA or European release: a .3ds, .cci or .cxi file, or one
   compressed by Azahar (.zcci, .zcxi), which is read as it is.
 - A graphics card with Vulkan 1.3 (a Mac: Apple Silicon, M1 or newer, and macOS 13 or newer).
 - About 1 GB of free space and an internet connection for the first build (it downloads

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <system_error>
+#include "dump.h"
 #include "ini.h"
 #include "msr.h"
 #include "patch.h"
@@ -225,10 +226,17 @@ std::string JsonString(const std::string& json, const std::string& key) {
 
 const std::string AzaharModName = "Azahar's mods folder";
 
+// The game's title folder as Azahar names it: the release's program id (USA 00040000001BB200, Europe ...1BFB00, Japan ...1BFC00)
+std::string TitleFolder() {
+    char id[17];
+    std::snprintf(id, sizeof id, "%016llX", static_cast<unsigned long long>(dump_release_program(g_release)));
+    return id;
+}
+
 std::string AzaharModFolder() {
 #ifdef _WIN32
     if (const wchar_t* appdata = _wgetenv(L"APPDATA")) {
-        const std::string path = S(fs::path(appdata) / "Azahar/load/mods/00040000001BB200") + "/";
+        const std::string path = S(fs::path(appdata) / "Azahar/load/mods" / TitleFolder()) + "/";
         if (!FindModFiles(path).empty()) return path;
     }
 #endif
@@ -325,7 +333,7 @@ std::string TexturePackFolder() {
 }
 
 std::string TextureDumpFolder() {
-    return user + "dump/textures/00040000001BB200/";
+    return user + "dump/textures/" + TitleFolder() + "/";
 }
 
 std::vector<TexturePack> TexturePacks() {

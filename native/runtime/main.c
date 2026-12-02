@@ -120,17 +120,22 @@ static uint8_t *g_code_orig, *g_code_mod; static uint32_t g_code_orig_size, g_co
 /* loads .code at its text address and the main thread's priority; finds the RomFS */
 uint32_t g_text_lo, g_text_hi;   /* the game's code (save states leave it out: state.c) */
 uint64_t g_code_hash;            /* the program as loaded, with the game mods' code: a save state must come from the same */
+static uint8_t g_text_sha256[32]; /* the dump's own code (text), as the recompiler hashes it: the module must be made from it */
 static int load_dump(const char *path) {
     DumpFile *f = dump_open(path);   /* kept as g_dump: fs.c reads the RomFS through it */
     if (!f) { fprintf(stderr, "native: cannot open %s\n", path); return -1; }
-    uint8_t h[0x200]; uint64_t ncch = 0;
-    if (read_at(f, 0, h, sizeof h)) goto bad;
-    if (!memcmp(h + 0x100, "NCSD", 4)) { ncch = (uint64_t)le32(h + 0x120) * MEDIA; if (read_at(f, ncch, h, sizeof h)) goto bad; }
-    if (memcmp(h + 0x100, "NCCH", 4)) { fprintf(stderr, "native: %s is not a 3DS game dump\n", path); dump_close(f); return -1; }
-    if (!(h[0x188 + 7] & 4)) { fprintf(stderr, "native: the dump is encrypted; decrypt it first\n"); dump_close(f); return -1; }
-    if (le64(h + 0x118) != 0x00040000001BB200ull) fprintf(stderr, "native: warning: program %016llx is not Samus Returns (USA)\n", (unsigned long long)le64(h + 0x118));
+    uint8_t h[0x200]; uint64_t ncch = 0; int plain = 0;
+    if (dump_ncch(f, h, &ncch, &plain)) { fprintf(stderr, "native: %s is not a 3DS game dump, or cannot be read\n", path); dump_close(f); return -1; }
+    if (!plain) { fprintf(stderr, "native: the dump is encrypted; decrypt it first\n"); dump_close(f); return -1; }
+    if (!(h[0x188 + 7] & 4)) fprintf(stderr, "native: the dump is decrypted, though its NCCH header still says it is encrypted (its ExHeader matches the header's hash)\n");
+    {   /* which release: USA, Europe or Japan (dump.h) */
+        const int r = dump_release_of(le64(h + 0x118));
+        if (r < 0) fprintf(stderr, "native: warning: program %016llx is not Samus Returns\n", (unsigned long long)le64(h + 0x118));
+        else g_release = r;
+    }
     uint8_t ex[0x800];
     if (read_at(f, ncch + 0x200, ex, sizeof ex)) goto bad;
+    const uint32_t text_size = le32(ex + 0x18);   /* (the dump's, before a game mod's exheader) */
     msr_mods_exheader(ex, sizeof ex);   /* a game mod's exheader.bin (segment sizes, services) */
     g_main_prio = ex[0x20F];
     uint32_t text = le32(ex + 0x10), exefs = le32(h + 0x1A0) * MEDIA;
@@ -148,6 +153,7 @@ static int load_dump(const char *path) {
         if (!buf || size > 0x2000000 || read_at(f, ncch + exefs + 0x200 + off, buf, size)) { free(buf); goto bad; }
         uint32_t n = size;
         if ((ex[0xD] & 1) && blz_decompress(buf, size, &n)) { free(buf); goto bad; }
+        dump_sha256(buf, text_size < n ? text_size : n, g_text_sha256);
         {   /* the game mods' code.bin or patches (BPS, IPS), over the code and its .bss pages; the words they change run on
                the interpreter (dispatch.cpp rt_code_changed, once the module is loaded) */
             uint32_t room = n + ((le32(ex + 0x3C) + 0xfff) & ~0xfffu), modded = n;
@@ -864,7 +870,7 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     module = msr_android_module(module);   /* to the app's private folder, where Android loads code from */
 #endif
-    if (rt_module_load(module)) return 1;
+    if (rt_module_load(module, g_text_sha256)) return 1;
     msr_patches_module_loaded();
     if (g_code_orig) {   /* a game mod changed the code: the functions it changed run on the interpreter */
         rt_code_changed(g_code_base, g_code_orig, g_code_orig_size, g_code_mod, g_code_mod_size);
@@ -1069,10 +1075,13 @@ int main(int argc, char **argv) {
         }
     }
     stage_set(STAGE_MAIN, "closing the game");
+    /* the window open, its picture not to be shown again (video_frame): that, not "the window was closed" (#99) */
+    const char *lost = !*done && g_exit < 0 ? video_end_reason() : NULL;
+    char lost_how[448]; if (lost) snprintf(lost_how, sizeof lost_how, "the picture could not be shown any more: %s", lost);
     fprintf(stderr, "native: %s\n", *done ? "guest main returned" : g_exit == MSR_EXIT_RESTART ? "restart"
-                                    : g_exit == MSR_EXIT_LAUNCHER ? "quit to the launcher" : "window closed");
+                                    : g_exit == MSR_EXIT_LAUNCHER ? "quit to the launcher" : lost ? "the picture lost" : "window closed");
     const char *how = *done ? "the game's main returned" : g_exit == MSR_EXIT_RESTART ? "Restart: the game starts again"
-                      : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : "the window was closed";
+                      : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : lost ? lost_how : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
     video_shutdown();
     msr_discord_stop();   /* the Discord presence cleared */

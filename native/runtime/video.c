@@ -618,9 +618,34 @@ static int stereo_window_y(int y, int wh) { return eye_band() ? y - wh / 4 : y; 
 /* one eye's window in window coordinates: its height */
 static int stereo_window_h(int wh) { return eye_band() ? wh / 2 : wh; }
 
+/* the window's surface again before its next swapchain (recreate_surface): Android destroys the window's surface while
+   the app is in the background (SDL_APP_DIDENTERFOREGROUND, or VK_ERROR_SURFACE_LOST_KHR from Vulkan) */
+static int surface_reset;
+static int test_refuse;   /* PWR_TEST_SURFACE_LOST (video_frame): the next swapchain refused, 1 as a lost surface, 2 for good */
+/* the surface lost while a swapchain was made for it: none for now, and a new surface before the next one. A swapchain
+   made again on a surface Android had taken away failed, and the game ended as if its window had closed (#99: back
+   from the home screen, the window's new size was seen before its new surface) */
+static int surface_lost(const char *where) {
+    static unsigned n;
+    if (++n <= 5 || n % 100 == 0) fprintf(stderr, "video: %s: the window's surface is lost (%u so far): a new one\n", where, n);
+    surface_reset = 1;
+    return 0;
+}
+
 static int create_swapchain(void) {
-    VkSurfaceCapabilitiesKHR caps; vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surf, &caps);
-    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) { fprintf(stderr, "video: swapchain cannot be a copy target\n"); return -1; }
+    VkSurfaceCapabilitiesKHR caps;
+    const VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surf, &caps);
+    if (cr == VK_ERROR_SURFACE_LOST_KHR) return surface_lost("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    if (cr != VK_SUCCESS) {   /* (caps would be whatever the stack held) */
+        fprintf(stderr, "video: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed (%d)\n", (int)cr);
+        snprintf(init_error, sizeof init_error, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed (%d)", (int)cr);
+        return -1;
+    }
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        fprintf(stderr, "video: swapchain cannot be a copy target\n");
+        snprintf(init_error, sizeof init_error, "the swapchain cannot be a copy target");
+        return -1;
+    }
     VkFormat h10, scrgb; VkColorSpaceKHR cs;
     surface_formats(&sc_format, &cs, &h10, &scrgb);
     hdr_mode = 0;
@@ -651,7 +676,9 @@ static int create_swapchain(void) {
         .presentMode = present_mode(), .clipped = VK_TRUE, .oldSwapchain = swap };
     sc_present_mode = ci.presentMode;
     VkSwapchainKHR old = swap;
-    VkResult sr = vkCreateSwapchainKHR(dev, &ci, NULL, &swap);
+    VkResult sr = test_refuse ? (test_refuse == 2 ? VK_ERROR_INITIALIZATION_FAILED : VK_ERROR_SURFACE_LOST_KHR)   /* (PWR_TEST_SURFACE_LOST) */
+                              : vkCreateSwapchainKHR(dev, &ci, NULL, &swap);
+    if (test_refuse) { fprintf(stderr, "test: PWR_TEST_SURFACE_LOST: the swapchain refused (%d)\n", (int)sr); test_refuse = 0; }
     if (sr == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && !old) {
         /* #53 (Adreno 640, Android 10): the first swapchain refused, the window's surface said to have one already.
            What was asked, for the log; then once more on a surface made again */
@@ -665,6 +692,7 @@ static int create_swapchain(void) {
         ci.surface = surf;
         sr = vkCreateSwapchainKHR(dev, &ci, NULL, &swap);
     }
+    if (sr == VK_ERROR_SURFACE_LOST_KHR) { swap = old; return surface_lost("vkCreateSwapchainKHR"); }   /* (old: retired, recreate_surface destroys it) */
     if (sr != VK_SUCCESS) {
         fprintf(stderr, "video: vkCreateSwapchainKHR(dev, &ci, NULL, &swap) failed (%d)\n", (int)sr);
         snprintf(init_error, sizeof init_error, "vkCreateSwapchainKHR(dev, &ci, NULL, &swap) failed (%d)", (int)sr);
@@ -714,7 +742,11 @@ static int create_swapchain(void) {
                 ;
                 if (pipe_hdr) vkDestroyPipeline(dev, pipe_hdr, NULL);
                 pipe_hdr = make_pipe_ex(present_vert, sizeof present_vert, fs_hdr, sizeof fs_hdr, sc_format, play_hdr, 2); pipe_hdr_fmt = sc_format;
-                if (!pipe_hdr) { fprintf(stderr, "video: %s pipeline failed\n", hdr_mode ? "HDR" : "stereoscopic 3D"); return -1; }
+                if (!pipe_hdr) {
+                    fprintf(stderr, "video: %s pipeline failed\n", hdr_mode ? "HDR" : "stereoscopic 3D");
+                    snprintf(init_error, sizeof init_error, "the %s pipeline failed", hdr_mode ? "HDR" : "stereoscopic 3D");
+                    return -1;
+                }
             }
         }
         if (hdr_mode) {
@@ -744,26 +776,48 @@ static int create_swapchain(void) {
 }
 
 static int present_due = 1;   /* a picture wanted whether or not the game made a new one (present_wanted) */
+static int recreate_surface(void);
+/* the swapchain again (a new size, V-Sync, HDR...); with a new window surface due, that surface first */
 static int recreate_swapchain(void) {
+    if (surface_reset) return recreate_surface();
     const char *was = stage_set(STAGE_MAIN, "remaking the swapchain");
+    init_error[0] = 0;   /* (a failure's reason: video_end_reason) */
     queue_acquire(); vk_wait_device(dev); queue_release();
     const int r = create_swapchain();
     present_due = 1;   /* (its images hold nothing yet) */
     stage_set(STAGE_MAIN, was);
     return r;
 }
-/* the window's surface again, and its swapchain: Android destroys the window's surface while the app is in the
-   background (VK_ERROR_SURFACE_LOST_KHR, or the foreground again: SDL_APP_DIDENTERFOREGROUND) */
-static int surface_reset;
+/* the window's surface again, and its swapchain (surface_reset) */
 static int recreate_surface(void) {
+    surface_reset = 0;
+    const char *was = stage_set(STAGE_MAIN, "making the window's surface again");
+    init_error[0] = 0;
     queue_acquire(); vk_wait_device(dev); queue_release();
     if (swap) { vkDestroySwapchainKHR(dev, swap, NULL); swap = VK_NULL_HANDLE; }
     vkDestroySurfaceKHR(inst, surf, NULL); surf = VK_NULL_HANDLE;
-    if (!vk_create_surface(win, inst, &surf)) { fprintf(stderr, "video: surface: %s\n", SDL_GetError()); return -1; }
+    if (!vk_create_surface(win, inst, &surf)) {
+        fprintf(stderr, "video: surface: %s\n", SDL_GetError());
+        snprintf(init_error, sizeof init_error, "the window's surface: %s", SDL_GetError());
+        stage_set(STAGE_MAIN, was);
+        return -1;
+    }
     VkBool32 pres = 0; vkGetPhysicalDeviceSurfaceSupportKHR(phys, qfam, surf, &pres);
-    fprintf(stderr, "video: the window's surface again (presentable %d)\n", (int)pres);
+    static unsigned n;
+    if (++n <= 5 || n % 100 == 0) fprintf(stderr, "video: the window's surface again (presentable %d, %u so far)\n", (int)pres, n);
     present_due = 1;
-    return create_swapchain();
+    const int r = create_swapchain();
+    stage_set(STAGE_MAIN, was);
+    return r;
+}
+/* why video_frame ended the session with its window still open (a swapchain or surface that could not be made again),
+   for the log's last line in place of "the window was closed" (#99: a lost surface read as a closed window) */
+static char end_reason[384];
+const char *video_end_reason(void) { return end_reason[0] ? end_reason : NULL; }
+static int frame_failed(const char *what) {
+    snprintf(end_reason, sizeof end_reason, "%s: %s", what, init_error[0] ? init_error : "see the video lines above");
+    fprintf(stderr, "video: the picture cannot be shown any more (%s)\n", end_reason);
+    return 0;
 }
 
 /* video_init failed: why, in a message box, as the program has no window (#24: on a computer without a Vulkan driver
@@ -2304,14 +2358,21 @@ int video_frame(void) {
 
     /* window resized or swapchain lost: rebuild before drawing */
     static int last_dw = -1, last_dh = -1; int dw, dh; drawable_size(&dw, &dh);
-    /* Android, back in the foreground: the window comes back resized for a moment (1920x970 with the system bars, then
-       1920x1080 on the AYN Thor), and its old surface is gone. A swapchain made again on it failed (surface lost) and
-       the game ended as if its window had closed: its new surface first, then the swapchain on it */
-    if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) {
-        if (!use_gl) {
-            if (surface_reset) { surface_reset = 0; if (recreate_surface()) return 0; }
-            else if (recreate_swapchain()) return 0;
+    {   /* PWR_TEST_SURFACE_LOST=<s>[,fail]: at that run time (from the first frame), #99's return from the home screen on a
+           PC: a swapchain made again finds the window's surface lost, and the window's size has changed too (the check
+           below); with ",fail", a swapchain that cannot be made at all (the session ends: video_end_reason) */
+        static double at = -2, t0; static int how;
+        if (at == -2) { const char *e = getenv("PWR_TEST_SURFACE_LOST"); at = e ? atof(e) : -1; how = e && strstr(e, ",fail") ? 2 : 1; t0 = now_s(); }
+        if (at >= 0 && swap && now_s() - t0 >= at) {
+            at = -1; test_refuse = how;
+            if (recreate_swapchain()) return frame_failed("a swapchain (PWR_TEST_SURFACE_LOST)");
+            last_dw = 0;
         }
+    }
+    /* (Android, back in the foreground: the window comes back resized for a moment, 1920x970 with the system bars, then
+       1920x1080 on the AYN Thor, and its old surface is gone: recreate_swapchain makes the new surface first, #99) */
+    if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) {
+        if (!use_gl && recreate_swapchain()) return frame_failed("a swapchain for the window's new size");
         if (opt_res_match) match_resolution(dw, dh);
     }
     last_dw = dw; last_dh = dh;
@@ -2336,11 +2397,11 @@ int video_frame(void) {
         static int was_visible; int vis = msr_overlay_visible();
         if (vis && !was_visible) { stage_set(STAGE_MAIN, "checking for HDR (DXGI, the display configuration)"); hdr_detect(); }
         was_visible = vis;
-        if (swap && gpu_ok && hdr_wanted() != (hdr_mode != 0)) { if (recreate_swapchain()) return 0; }
+        if (swap && gpu_ok && hdr_wanted() != (hdr_mode != 0)) { if (recreate_swapchain()) return frame_failed(hdr_wanted() ? "an HDR swapchain" : "a swapchain without HDR"); }
     }
     {   /* stereoscopic 3D turned on, off or to the other width: the eyes' images again (create_swapchain); its depth and
            eyes in the log once they have held for a second (not each step of the menu's slider) */
-        if (swap && gpu_ok && stereo_wanted() != stereo_mode) { if (recreate_swapchain()) return 0; }
+        if (swap && gpu_ok && stereo_wanted() != stereo_mode) { if (recreate_swapchain()) return frame_failed("a swapchain for stereoscopic 3D turned on, off or to the other width"); }
         static float told_depth = -1, seen_depth = -1; static int told_swap = -1, seen_swap = -1; static double seen_at;
         float d; int s;
         if (stereo_mode && msr_stereo(&d, &s)) {
@@ -2353,13 +2414,13 @@ int video_frame(void) {
     }
     /* minimized, the swapchain waits at size 0 (create_swapchain). SDL keeps the window's size through a minimize, so
        the size check above never sees the restore: try again once the window is back, or the picture froze for good */
-    if (swap && (!sc_extent.width || !sc_extent.height) && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) { if (recreate_swapchain()) return 0; }
-    if (surface_reset) { surface_reset = 0; if (recreate_surface()) return 0; }
+    if (swap && (!sc_extent.width || !sc_extent.height) && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) { if (recreate_swapchain()) return frame_failed("a swapchain for the window back from a minimize"); }
+    if (surface_reset && recreate_surface()) return frame_failed("the window's new surface");
     {   /* moved to another display, or its refresh rate changed: the present mode may too (present_mode), checked each second */
         static double checked; const double t = now_s();
         if (swap && t - checked > 1.0) {
             checked = t; stage_set(STAGE_MAIN, "checking the display's refresh rate and present modes");
-            if (present_mode() != sc_present_mode && recreate_swapchain()) return 0;
+            if (present_mode() != sc_present_mode && recreate_swapchain()) return frame_failed("a swapchain for the display's new present mode");
         }
     }
     if (!swap || !sc_extent.width || !sc_extent.height) return 1;
@@ -2386,7 +2447,7 @@ int video_frame(void) {
     stage_set(STAGE_MAIN, stage_was);
     g_vid_wait_acquire += wait_clock() - w1;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { g_vid_acquire_fail++; g_vid_last_err = r; }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) return recreate_swapchain() ? 0 : 1;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) return recreate_swapchain() ? frame_failed("a swapchain in place of one out of date") : 1;
     if (r == VK_ERROR_SURFACE_LOST_KHR) { surface_reset = 1; return 1; }
     /* any other failure (a timeout, Mali's interrupted wait, the device lost): no image, so nothing to draw into, and
        sem_acquire will never signal; submitting a wait on it stalled the queue for good. Again next frame (as Azahar,
@@ -2590,6 +2651,7 @@ int video_frame(void) {
 #endif
     if (r != VK_SUCCESS) { g_vid_present_fail++; g_vid_last_err = r; } else { g_vid_presented++; safe_end(); }   /* (a frame shown: the graphics opened) */
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) recreate_swapchain();
+    if (r == VK_ERROR_SURFACE_LOST_KHR) surface_reset = 1;   /* (a new one next frame, as an acquire's) */
     return 1;
 }
 
