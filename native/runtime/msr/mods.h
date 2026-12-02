@@ -23,6 +23,8 @@ struct TexturePack {
 
 /// The user folder (ending in '/'), settings.ini and the folder of msr-native's executable.
 void Init(const std::string& user_folder, const std::string& settings_file, const std::string& exe_folder);
+/// The user folder as Init was given it (ending in '/')
+std::string UserFolder();
 
 std::string GameModFolder();
 std::vector<GameMod> GameMods();

@@ -194,6 +194,7 @@ set(MSR_NATIVE_SOURCES
   runtime/msr/textures.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../src/common/cityhash.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/msr/touch_nav.cpp
   runtime/msr/ini.cpp runtime/msr/user_move.cpp runtime/msr/mods.cpp runtime/msr/patch.cpp runtime/msr/layered_fs.cpp runtime/msr/overlay_host.cpp
+  runtime/msr/music.cpp runtime/msr/music_decoders.c
   runtime/msr/launcher.cpp runtime/msr/discord.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/msr/overlay.cpp
   ${SHO}/pica.vert.inc ${SHO}/pica_vs.vert.inc ${SHO}/pica.frag.inc
@@ -264,6 +265,9 @@ endif()
 # Samus Returns' features share src/msr's headers with the emulator-based build (msr/compat: the types they use).
 target_include_directories(msr-native PRIVATE runtime/msr/compat runtime ${SHO} ${MSR_AOT_DIR}
                            ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# The music mods' decoders (runtime/msr/music.cpp; externals/audio-decoders, unmodified: their warnings left out)
+target_include_directories(msr-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../externals/audio-decoders)
+set_source_files_properties(runtime/msr/music_decoders.c PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(msr-native PRIVATE _FILE_OFFSET_BITS=64 MSR_AOT_RUNTIME_SHA256="${MSR_AOT_RUNTIME_SHA256}" MSR_NATIVE
                            MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
 # Only the two files that use them, so changing an ID rebuilds those two and not the whole game
