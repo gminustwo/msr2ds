@@ -252,18 +252,28 @@ bool ReadFont(const std::vector<u8>& file, Font& f) {
 }
 
 void Load() {
-    Files files;
+    Files file_set;
+    // The Japanese game keeps the fonts (the same files) in packages of their own: packs/system/fonts.pkg for
+    // system.pkg's, fonts_discardables.pkg for system_discardables.pkg's (beside fonts_jp*.pkg, its Japanese ones)
+    const auto get = [&file_set](const char* path, const char* package) {
+        std::vector<u8> file = file_set.Get(path, package);
+        if (file.empty() && package && std::strcmp(package, "packs/system/system.pkg") == 0)
+            file = file_set.Get(path, "packs/system/fonts.pkg");
+        else if (file.empty() && package && std::strcmp(package, "packs/system/system_discardables.pkg") == 0)
+            file = file_set.Get(path, "packs/system/fonts_discardables.pkg");
+        return file;
+    };
     for (int i = 0; i < MSR_ATLAS_COUNT; ++i) {
         if (i == MSR_ATLAS_WHITE) {   // WhiteSquare (ETC1 in the RomFS, which is not decoded here): white, made here
             atlases[i].decoded.assign(8 * 8 * 4, 255);
             atlases[i].decoded_w = atlases[i].decoded_h = 8;
             continue;
         }
-        const bool ok = Decode(files.Get(Atlases[i].path, Atlases[i].package), atlases[i]);
+        const bool ok = Decode(get(Atlases[i].path, Atlases[i].package), atlases[i]);
         if (ok) std::fprintf(stderr, "msr: GUI: %s, %ux%u format %d\n", Atlases[i].path, atlases[i].decoded_w, atlases[i].decoded_h, atlases[i].level0_fmt);
         else std::fprintf(stderr, "msr: GUI: %s could not be read: what it draws comes from the touch screen\n", Atlases[i].path);
     }
-    const std::vector<u8> table = files.Get(GlyphTablePath, FontPackage);
+    const std::vector<u8> table = get(GlyphTablePath, FontPackage);
     if (table.size() >= 0x10 && std::memcmp(table.data(), "MUCT", 4) == 0) {
         const u32 count = Le32(&table[8]), offset = Le32(&table[0xC]);
         if (offset <= table.size() && (table.size() - offset) / 8 >= count) {
@@ -272,7 +282,7 @@ void Load() {
         }
     }
     for (int i = 0; i < MSR_FONT_COUNT; ++i) {
-        if (!ReadFont(files.Get(Fonts[i].path, FontPackage), fonts[i]) || glyph_table.empty()) {
+        if (!ReadFont(get(Fonts[i].path, FontPackage), fonts[i]) || glyph_table.empty()) {
             fonts[i] = Font{};
             std::fprintf(stderr, "msr: GUI: %s could not be read\n", Fonts[i].path);
         }

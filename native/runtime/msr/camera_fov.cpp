@@ -38,15 +38,16 @@ namespace {
 
 namespace P = MSR::Presentation;
 
-constexpr u32 Vtable = 0x6D1FD4;
-constexpr std::array<u32, 3> VtableWords{0x337450, 0x5B1770, 0x33629C};   // its words 1-3 (functions): this game, this version
-constexpr u32 ManagerFn = 0x2EB3B0;                             // the camera manager's frame (push {r4-sl, lr})
-constexpr u32 UpdateFn = 0x33715C, UpdateReturn = 0x2EB648;     // the camera's update, called by its manager
-constexpr u32 SetViewFn = 0x173A70, SetViewReturn = 0x2EB854;   // the render camera's set-up, called by the manager
+// (the North American game's addresses; the running release's: release.h)
+constexpr GameAddr Vtable{0x6D1FD4};
+constexpr std::array<GameAddr, 3> VtableWords{{{0x337450}, {0x5B1770}, {0x33629C}}};   // its words 1-3 (functions): this game, this version
+constexpr GameAddr ManagerFn{0x2EB3B0};                           // the camera manager's frame (push {r4-sl, lr})
+constexpr GameAddr UpdateFn{0x33715C}, UpdateReturn{0x2EB648};     // the camera's update, called by its manager
+constexpr GameAddr SetViewFn{0x173A70}, SetViewReturn{0x2EB854};   // the render camera's set-up, called by the manager
 constexpr u32 SetViewCamera = 0xD8;                             // in the set-up's r0: the render camera
 constexpr u32 FovNow = 0x4C, FovTarget = 0x70, Size = 0x100;
 constexpr float Rad = 3.14159265f / 180.f;
-constexpr u32 GamePointer = 0x76F314;                           // the game; Samus's entity through a handle (msr/cheats.h)
+constexpr GameAddr GamePointer{0x76F314};                         // the game; Samus's entity through a handle (msr/cheats.h)
 constexpr std::array<u32, 3> PlayerHandles{0xFC, 0xF0, 0xF4};
 
 bool Valid(u32 address) { return address >= 0x00100000 && k_region_state(address) != 0; }
@@ -80,11 +81,12 @@ struct {
 u32 FindCamera() {
     uint32_t base[64], size[64], state[64];
     const int n = k_region_list(base, size, state, 64);
-    for (int r = 0; r < n; ++r) {
+    const u32 vtable = Vtable;   // (looked up once for the scan)
+    for (int r = 0; vtable && r < n; ++r) {
         if ((state[r] != 5 && state[r] != 7) || base[r] < 0x08000000 || size[r] < Size) continue;
         for (u32 o = 0; o + Size <= size[r]; o += 4) {
             const u32 at = base[r] + o;
-            if (rd32(at) == Vtable && Sane(Rf(at + FovNow)) && Sane(Rf(at + FovTarget))) return at;
+            if (rd32(at) == vtable && Sane(Rf(at + FovNow)) && Sane(Rf(at + FovTarget))) return at;
         }
     }
     return 0;
@@ -161,12 +163,12 @@ void SetViewHook(CPU* c) {
 // Each VBlank (main.c), on the main thread: find the camera, choose the gain the zoom asks for.
 extern "C" void msr_camera_frame(double now) {
     if (cam.supported < 0) {
-        cam.supported = 1;
+        cam.supported = Vtable && SetViewFn && SetViewReturn && UpdateFn && ManagerFn ? 1 : 0;
         for (std::size_t i = 0; i < VtableWords.size(); ++i)
             if (rd32(Vtable + 4 + 4 * static_cast<u32>(i)) != VtableWords[i]) cam.supported = 0;
         if (cam.supported && getenv("PWR_NO_CAMERA_FOV")) cam.supported = 0;
         // push {r4-r6, lr} at both; bl 0x173A70 before its return address; the manager's push {r4-sl, lr}
-        if (cam.supported && (rd32(SetViewFn) != 0xE92D4070u || rd32(SetViewReturn - 4) != 0xEBFA2086u || rd32(UpdateFn) != 0xE92D4070u ||
+        if (cam.supported && (rd32(SetViewFn) != 0xE92D4070u || rd32(SetViewReturn - 4) != msr_word(0x2EB854 - 4, 0xEBFA2086u) || rd32(UpdateFn) != 0xE92D4070u ||
                               rd32(ManagerFn) != 0xE92D47F0u))
             cam.supported = 0;
         if (cam.supported && (!rt_add_call_hook(SetViewFn, SetViewHook) || !rt_add_call_hook(UpdateFn, UpdateHook) ||

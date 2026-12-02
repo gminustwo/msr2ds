@@ -1,6 +1,6 @@
 // msr-native's launcher: what the program shows when it is started on its own (no options). It is the settings menu
 // (src/msr/overlay.cpp, the same as in play) with Play, the game file and the native code on its Game tab:
-//   - the game file: the player's decrypted Samus Returns dump (USA or Europe), typed in or chosen with the system's file dialog,
+//   - the game file: the player's decrypted Samus Returns dump (USA, Europe or Japan), typed in or chosen with the system's file dialog,
 //     kept in user/msr/game-path.txt;
 //   - the native code: the game's code recompiled from that dump (tools/msr/recomp/build_module.py, shipped in recomp/),
 //     built once into user/msr/recomp/. The build tools (Python on Windows, or on Linux when the system has none; Zig;
@@ -665,7 +665,6 @@ std::string CheckGame(const std::string& path) {
     const int release = dump_release_of(program);
     if (release < 0) return "This is another 3DS game, not Metroid: Samus Returns.";
     if (!plain) return "This game file is encrypted: decrypt it first (the readme says how).";
-    if (release == MSR_JAPAN) return "The Japanese release isn't supported yet: choose the USA or European one.";
     g_release = release;   // (the native code must be built from this release: CheckCode)
     return {};
 }
@@ -1251,7 +1250,8 @@ std::string Build(const std::string& game, bool android) {
     }
     for (const auto& entry : fs::directory_iterator(S.user / "msr", e)) {   // code an earlier run had to interpret
         const std::string name = Utf8(entry.path().filename());
-        if (name.rfind("recomp-jit-entries-core", 0) == 0 && name.size() > 4 && name.compare(name.size() - 4, 4, ".txt") == 0) {
+        if (name.rfind(g_release == MSR_JAPAN ? "recomp-jit-entries-japan" : "recomp-jit-entries-core", 0) == 0 && name.size() > 4 &&
+            name.compare(name.size() - 4, 4, ".txt") == 0) {   // (the release's own: main.c)
             args.push_back("--extra");
             args.push_back(Utf8(entry.path()));
         }
@@ -1348,7 +1348,7 @@ HWND DialogOwner() {   // the launcher's window, so the dialog stays in front of
 #endif
 
 // the file dialog's title: the releases msr-native runs
-#define DUMP_TITLE "Metroid: Samus Returns (USA or Europe), decrypted"
+#define DUMP_TITLE "Metroid: Samus Returns (USA, Europe or Japan), decrypted"
 constexpr const char* DumpTitle = DUMP_TITLE;
 
 std::string Browse(const std::string& current) {
@@ -1491,7 +1491,7 @@ struct FoundSave {
     int files = 0;                   // profileN folders with the game's files
     fs::file_time_type modified = fs::file_time_type::min();   // the newest file (libstdc++'s file_clock starts in
                                                                // 2174: today is negative, below a zero time_point)
-    bool this_game = false;          // under the game's title folder (an emulator's 001bb200, Checkpoint's 0x01BB2; Europe 001bfb00, 0x01BFB)
+    bool this_game = false;          // under the game's title folder (an emulator's 001bb200, Checkpoint's 0x01BB2; Europe 001bfb00, 0x01BFB; Japan 001bfc00, 0x01BFC)
     bool backup = false;             // in a launcher's save-backups folder: saves an import replaced
 };
 
@@ -1569,7 +1569,7 @@ std::vector<FoundSave> FindSaves(const fs::path& start) {
         if (Inside(save.folder, own)) return;
         const std::string where = Lower(Utf8(save.folder));
         save.this_game = false;
-        for (const char* id : {"001bb200", "0x01bb2", "001bfb00", "0x01bfb"})   // the USA and European releases'
+        for (const char* id : {"001bb200", "0x01bb2", "001bfb00", "0x01bfb", "001bfc00", "0x01bfc"})   // each release's
             save.this_game = save.this_game || where.find(id) != std::string::npos;
         save.backup = where.find("save-backups") != std::string::npos;
         found.push_back(std::move(save));
@@ -2729,7 +2729,7 @@ std::string IssueBody(const ReportFields& f, const std::vector<std::string>& lin
     body += "\n### Your setup\n\n" + or_none(f.setup) +
             "\n\n### Screenshots or video\n\n" + or_none(f.media) +
             "\n\n### Before you send it\n\n"
-            "- [x] I'm playing my own decrypted dump of the USA or European release (CTR-P-A9AE, CTR-P-A9AP)\n"
+            "- [x] I'm playing my own decrypted dump of the USA, European or Japanese release (CTR-P-A9AE, A9AP, A9AJ)\n"
             "- [x] The log I attached is from the play session where the problem happened, not from a later start of "
             "the game (I checked its date and time)\n\n"
             "<sub>Sent from msr2ds's REPORT tab, in " + std::string(S.in_game ? "the game's menu" : "the launcher") +

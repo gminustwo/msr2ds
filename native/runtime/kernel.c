@@ -5,6 +5,7 @@
  * dozens of times a frame, which kept 144 FPS near 100). Guest threads are host pthreads. */
 #define _GNU_SOURCE
 #include "kernel.h"
+#include "release.h"
 #include "runtime.h"
 #include "state.h"
 #include <pthread.h>
@@ -123,12 +124,15 @@ void k_vblank_mark(uint64_t period_ns, uint64_t late_ns) {   /* its tick: the de
     vblank_ns = now - late_ns;
 }
 static uint64_t frame_stamp_ns(const CPU *c, uint64_t now) {
-    static int on = -1;
-    if (on < 0) {   /* this game's code: the timer's bl to its clock, the clock's svc */
-        on = !getenv("PWR_NO_FRAME_SNAP") && rd32(FrameTimerReturn - 4) == 0xEB0186E1u && rd32(0x19E1ECu) == 0xEF000028u;
+    static int on = -1; static uint32_t after_svc;
+    if (on < 0) {   /* this game's code: the timer's bl to its clock, the clock's svc (the release's addresses: release.h) */
+        const uint32_t ret = msr_addr(FrameTimerReturn), svc = msr_addr(0x19E1ECu);
+        on = !getenv("PWR_NO_FRAME_SNAP") && ret && svc && rd32(ret - 4) == msr_word(FrameTimerReturn - 4, 0xEB0186E1u) &&
+             rd32(svc) == 0xEF000028u;
+        after_svc = svc + 4;
         fprintf(stderr, "native: the game's frame time %s\n", on ? "follows the VBlanks (whole refreshes, #73)" : "is the real time");
     }
-    if (!on || c->r[15] != 0x19E1F0u) return now;
+    if (!on || c->r[15] != after_svc) return now;
     static struct { uint32_t timer; uint64_t last; } seen[8];   /* each timer object's (r4) last reading */
     const uint32_t timer = c->r[4];
     int i = 0;
@@ -742,7 +746,9 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     }
     case 0x27: { pthread_mutex_lock(&K); KObject *o = k_obj(c->r[1]); if (o) o->refs++; c->r[1] = o ? k_new_handle(o) : 0; pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return; }
     case 0x28: { uint64_t ns = now_ns();
-        if (c->r[14] == FrameTimerReturn) ns = frame_stamp_ns(c, ns);   /* the game's frame timer: its frame's VBlank (#73) */
+        static _Atomic uint32_t timer_return;   /* (the release's: release.h; looked up at the first reading) */
+        if (!timer_return) timer_return = msr_addr(FrameTimerReturn);
+        if (c->r[14] == timer_return) ns = frame_stamp_ns(c, ns);   /* the game's frame timer: its frame's VBlank (#73) */
         const uint64_t ticks = (uint64_t)((__uint128_t)ns * TICKS_PER_SEC / 1000000000ull);
         c->r[0] = (uint32_t)ticks; c->r[1] = (uint32_t)(ticks >> 32); (void)get_tick_lo; (void)get_tick_hi; return; }
     case 0x2D: { /* ConnectToPort: r1 name -> r1 session */

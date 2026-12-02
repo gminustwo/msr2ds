@@ -31,7 +31,7 @@ namespace {
 namespace C = MSR::Cheats;
 namespace P = MSR::Presentation;
 
-constexpr u32 Hook = 0x156450;           // the frame limiter's first instruction (patchable.txt)
+constexpr GameAddr Hook{0x156450};       // the frame limiter's first instruction (patchable.txt)
 constexpr u32 HookOriginal = 0xE92D4070; // push {r4-r6, lr}
 constexpr u32 HookTrap = 0xE7F000F0;     // a permanently undefined instruction: the dispatcher's cue
 
@@ -147,6 +147,7 @@ namespace S = MSR::SuitSwap;
 
 std::vector<u32> stub;   // the stub as installed here
 int stub_room = -1;      // -1 not checked, 0 something else is there, 1 free or ours
+bool stub_unplaced;      // an address of its pool has no counterpart in this release (release.h)
 
 const std::vector<u32>& Stub() {
     if (stub.empty()) {
@@ -156,6 +157,13 @@ const std::vector<u32>& Stub() {
                 stub[i] = 0xE12FFF1Eu;   // bx lr
                 break;
             }
+        }
+        // its literal pool, last: the mailbox, the game's functions and globals it calls and reads, as the running release
+        // has them (release.h); its branches are its own, relative. One without a counterpart: no stub
+        for (std::size_t i = stub.size(); i-- > 0 && stub[i] >= 0x00100000u && stub[i] < 0x00800000u;) {
+            const u32 here = Rel(stub[i]);
+            stub_unplaced |= !here;
+            stub[i] = here;
         }
     }
     return stub;
@@ -205,7 +213,8 @@ bool ComponentsCurrent(const std::vector<u32>& components) {
 // and the old model's entry is gone with its reference still counted. The old suit's model, its suit package
 // (varia.pkg when she wears the Varia Suit) and the family's common.pkg then stayed in the package heap, at refcount
 // 0 but in use, until the next area load (2026-11-18). Released through the resource manager as the destructor does.
-constexpr u32 ResourceManager = 0x76F2D8, ResourceRelease = 0x18FA6C, ResourceVtable = 0x6E77C4, ResourceRefs = 4;
+constexpr GameAddr ResourceManager{0x76F2D8}, ResourceRelease{0x18FA6C}, ResourceVtable{0x6E77C4};
+constexpr u32 ResourceRefs = 4;
 constexpr u32 InstanceResourceOffset = 0;   // the model instance's resource (the instance at component +0x30)
 
 u32 ShownResource(u32 component) {
@@ -351,14 +360,37 @@ void Send(u32 command, bool family, double now) {
 }
 
 void SuitFrame(double now) {
+    {   // PWR_TEST_SUIT_SWITCH=<s>[,<s>...]: at those run times the Fusion suit setting flips, as the menu's toggle does
+        // (the live switch's test: the stub, its addresses in each release)
+        static const char* list = std::getenv("PWR_TEST_SUIT_SWITCH");
+        static double t0 = -1;
+        static int done = 0;
+        if (t0 < 0) t0 = now;
+        int i = 0;
+        for (const char* p = list; p && *p; ++i) {
+            char* end;
+            const double at = std::strtod(p, &end);
+            if (end == p) break;
+            if (i == done && now - t0 >= at) {
+                C::enabled.fetch_xor(C::FusionSuit);
+                ++done;
+                std::fprintf(stderr, "test: PWR_TEST_SUIT_SWITCH: the Fusion suit setting %s\n",
+                             (C::enabled.load() & C::FusionSuit) ? "on" : "off");
+                break;
+            }
+            p = *end == ',' ? end + 1 : end;
+        }
+    }
     if (stub_room < 0) {   // the stub's place holds zeros or the stub; anything else is a code mod's
-        bool free = true;
-        for (std::size_t i = 0; i < S::Stub.size(); ++i) {
+        bool free = S::StubAddress != 0u;
+        for (std::size_t i = 0; free && i < S::Stub.size(); ++i) {
             const u32 word = rd32(S::StubAddress + static_cast<u32>(i) * 4);
             free &= word == 0 || word == S::Stub[i] || word == Stub()[i];
         }
-        stub_room = free ? 1 : 0;
-        if (!free) std::fprintf(stderr, "msr: code found at %08x, where the suit swap stub goes: no live Fusion suit switch\n", S::StubAddress);
+        stub_room = free && !stub_unplaced ? 1 : 0;
+        if (!free) std::fprintf(stderr, "msr: code found at %08x, where the suit swap stub goes: no live Fusion suit switch\n",
+                                static_cast<u32>(S::StubAddress));
+        else if (stub_unplaced) std::fprintf(stderr, "msr: the suit swap stub's addresses are not all in this release: no live Fusion suit switch\n");
     }
     if (!stub_room) return;
     const u32 game = rd32(S::GamePointer);
@@ -446,10 +478,13 @@ void SuitFrame(double now) {
 
 // GPU::ApplyMsrCheats: each patch follows its flag, where the game's word or its replacement is found.
 void SyncPatches(u32 enabled) {
-    for (const auto& patch : C::Patches) {
-        const u32 word = rd32(patch.address);
-        const u32 wanted = (enabled & patch.flag) ? patch.replacement : patch.original;
-        if (word != wanted && (word == patch.original || word == patch.replacement)) wr32(patch.address, wanted);
+    for (const auto& patch : C::Patches) {   // (the release's addresses and words: release.h)
+        const u32 at = Rel(patch.address);
+        if (!at) continue;
+        const u32 original = msr_word(patch.address, patch.original), replacement = msr_word(patch.address, patch.replacement);
+        const u32 word = rd32(at);
+        const u32 wanted = (enabled & patch.flag) ? replacement : original;
+        if (word != wanted && (word == original || word == replacement)) wr32(at, wanted);
     }
 }
 
@@ -548,8 +583,10 @@ extern "C" void msr_cheats_frame(double now) {
 
 // An item of Samus's inventory by its key global and its name (cheats.h; the name, which the key's points at, checks the
 // key is this game's): its value (1 for a beam she has, a count for missiles), 0 when she has none, -1 when that cannot
-// be told (out of play, another version of the game). Main thread, as the cheats.
-extern "C" float msr_item(uint32_t key, const char* name) {
+// be told (out of play, another version of the game). Main thread, as the cheats. The key as the North American game
+// has it (the running release's: release.h).
+extern "C" float msr_item(uint32_t usa_key, const char* name) {
+    const u32 key = Rel(usa_key);
     const u32 key_name = Valid(key) ? rd32(key) : 0;
     const u32 text = Valid(key_name + 0x14) ? rd32(key_name) : 0;
     for (u32 i = 0;; ++i) {
@@ -576,7 +613,8 @@ extern "C" float msr_item(uint32_t key, const char* name) {
 // *morph: 1 in Morph Ball, 0 out of it, -1 when it cannot be told. Main thread, as msr_item.
 extern "C" int msr_samus_beam(int* morph) {
     constexpr u32 StandingHandle = 0xF0, BallHandle = 0xF4, InPlayHandle = 0xFC;
-    constexpr u32 GunComponentVtable = 0x6D28C0, GunInUseOffset = 0x9C;
+    static constexpr GameAddr GunComponentVtable{0x6D28C0};   // (static: the lambda below uses it)
+    constexpr u32 GunInUseOffset = 0x9C;
     static u32 component_offset = 0x1A4;   // where it was last found
     *morph = -1;
     if (!Valid(C::GamePointer)) return -1;
@@ -612,11 +650,10 @@ extern "C" int msr_samus_beam(int* morph) {
         if (count > 16 || !Valid(guns) || !Valid(guns + 4 * count)) continue;
         for (u32 j = 0; j < count; ++j) {
             if (rd32(guns + 4 * j) != gun) continue;
-            switch (rd32(gun)) {
-            case 0x6CBCD0: return 1;   // Ice
-            case 0x6CE498: return 2;   // Grapple
-            default: return 0;         // the usual beam, whichever upgrade
-            }
+            const u32 kind = rd32(gun);
+            if (kind == Rel(0x6CBCD0)) return 1;   // Ice
+            if (kind == Rel(0x6CE498)) return 2;   // Grapple
+            return 0;                              // the usual beam, whichever upgrade
         }
     }
     return -2;   // a secondary gun: the missiles (R held)
@@ -636,7 +673,8 @@ struct RadarScan {
     u32 object = 0;
     std::chrono::steady_clock::time_point next{};
 } radar;
-constexpr u32 RadarVtable = 0x6E4FEC, RadarSize = 0x18C;
+constexpr GameAddr RadarVtable{0x6E4FEC};
+constexpr u32 RadarSize = 0x18C;
 constexpr std::array<u32, 4> RadarSprites = {0x13C, 0x138, 0x134, 0x140};
 }   // namespace
 
@@ -686,10 +724,10 @@ extern "C" int msr_metroid_radar(float rgba[4][4]) {
 // by the taken multiplier for the hits the difficulty scales, the enemies' by the dealt one. Doors, their shields,
 // items and blocks have handlers of their own, left alone.
 namespace {
-constexpr u32 PlayerDamage = 0x384C94, EnemyDamage = 0x3648F8;
-constexpr u32 PlayerLifeVtable = 0x6D4F98, EnemyLifeVtable = 0x6D347C, BossLifeVtable = 0x6D1514;
+constexpr GameAddr PlayerDamage{0x384C94}, EnemyDamage{0x3648F8};
+constexpr GameAddr PlayerLifeVtable{0x6D4F98}, EnemyLifeVtable{0x6D347C}, BossLifeVtable{0x6D1514};
 constexpr u32 DifficultyKeeps = 0x022F0000;   // the hit flags that keep the damage as it is on Hard and Fusion
-constexpr u32 DifficultyKeepsWord = 0x385054; // the literal Samus's handler tests them with
+constexpr GameAddr DifficultyKeepsWord{0x385054}; // the literal Samus's handler tests them with
 
 void ScaleHit(u32 hit, int percent) {
     if (!Valid(hit + 0x68)) return;
@@ -715,7 +753,8 @@ void EnemyDamageHook(CPU* c) {
 
 extern "C" void msr_damage_hooks_install(void) {
     // the handlers' push {r4-r11, lr} and mov r4, r0, the method tables' slots holding them, the flags' literal
-    const bool ours = rd32(PlayerDamage) == 0xE92D4FF0u && rd32(PlayerDamage + 4) == 0xE1A04000u &&
+    const bool ours = PlayerDamage && EnemyDamage && PlayerLifeVtable && EnemyLifeVtable && BossLifeVtable && DifficultyKeepsWord &&
+                      rd32(PlayerDamage) == 0xE92D4FF0u && rd32(PlayerDamage + 4) == 0xE1A04000u &&
                       rd32(EnemyDamage) == 0xE92D4FF0u && rd32(EnemyDamage + 4) == 0xE1A04000u &&
                       rd32(PlayerLifeVtable + 0x8C) == PlayerDamage && rd32(EnemyLifeVtable + 0x8C) == EnemyDamage &&
                       rd32(BossLifeVtable + 0x8C) == EnemyDamage && rd32(DifficultyKeepsWord) == DifficultyKeeps;

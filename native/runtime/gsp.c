@@ -9,6 +9,7 @@
  * It takes one command at a time out of a queue under G, executes it without G (a software draw can take a long
  * time and must not stall the host VBlank tick), then raises the completion interrupt. */
 #include "pica_int.h"
+#include "release.h"
 #include "state.h"
 #include "msr/msr.h"
 #include <pthread.h>
@@ -412,11 +413,12 @@ void gsp_gx_enqueue_hook(CPU *c) {   /* r0 -> pointer to the queue header, r1 = 
     }
 }
 
-/* Samus Returns (USA): its GX enqueue, recognized by its first instructions (push {r4-r10, lr}; ldr r3, [r0]; cmp r3, #0;
-   ...; ldrb r2, [r3, #1]; cmp r2, #15), gets the copy hook; anything else there (another version) is left alone */
+/* Samus Returns: its GX enqueue (0x1AE170 in the North American game; the release's address, release.h), recognized by its
+   first instructions (push {r4-r10, lr}; ldr r3, [r0]; cmp r3, #0; ...; ldrb r2, [r3, #1]; cmp r2, #15), gets the copy
+   hook; anything else there (another version) is left alone */
 void gsp_hook_enqueue(void) {
-    static const uint32_t pc = 0x1AE170u;
-    if (rd32(pc) != 0xE92D47F0u || rd32(pc + 4) != 0xE5903000u || rd32(pc + 8) != 0xE3530000u ||
+    const uint32_t pc = msr_addr(0x1AE170u);
+    if (!pc || rd32(pc) != 0xE92D47F0u || rd32(pc + 4) != 0xE5903000u || rd32(pc + 8) != 0xE3530000u ||
         rd32(pc + 0x14) != 0xE5D32001u || rd32(pc + 0x18) != 0xE352000Fu) {
         fprintf(stderr, "gsp: the GX enqueue is not where Samus Returns (USA) has it: command lists run from guest memory\n");
         return;

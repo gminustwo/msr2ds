@@ -23,9 +23,10 @@
 
 namespace {
 
-constexpr u32 Builder = 0x58AC30, BuilderCall = 0x58F6C0;        // push {r0, r4-fp, lr}; its call in the render pass
-constexpr u32 DrawLoop = 0x58B4EC;                               // push {r4-fp, lr}
-constexpr u32 ScenePointer = 0x76F358;                           // G
+// (the North American game's addresses; the running release's: release.h)
+constexpr GameAddr Builder{0x58AC30}, BuilderCall{0x58F6C0};     // push {r0, r4-fp, lr}; its call in the render pass
+constexpr GameAddr DrawLoop{0x58B4EC};                           // push {r4-fp, lr}
+constexpr GameAddr ScenePointer{0x76F358};                       // G
 constexpr u32 VisibleArray = 0x155CC4, VisibleCount = 0x155D20;  // in G
 constexpr u32 GroupCounts = 0x6050;                              // renderer: instances per model, from index 1
 constexpr u32 MaxGroups = 300;
@@ -127,10 +128,11 @@ extern "C" void msr_draw_lists_install(void) {
     // this game's code: the builder's and draw loop's first words, the builder's 300 and 299, its offsets in G and the
     // material word, the draw loop's flag and lists, the render pass's call
     const u32 bl = rd32(BuilderCall);
-    const bool ours = rd32(Builder) == 0xE92D4FF1u && rd32(0x58AC60) == 0xE3510F4Bu && rd32(0x58AE34) == Room &&
-                      rd32(0x58AE24) == ScenePointer && rd32(0x58AE28) == VisibleCount && rd32(0x58AE2C) == VisibleArray &&
-                      rd32(0x58AE30) == GroupCounts && rd32(0x58AD8C) == 0xE5900074u && rd32(DrawLoop) == 0xE92D4FF0u &&
-                      rd32(0x58B500) == 0xE59419E0u && rd32(0x58B510) == 0xE2868B1Du && rd32(0x58B5A0) == 0xE2868B1Bu &&
+    const bool ours = Builder && BuilderCall && DrawLoop && Rel(0x58AE34) && Rel(0x58B5A0) &&
+                      rd32(Builder) == 0xE92D4FF1u && rd32(Rel(0x58AC60)) == 0xE3510F4Bu && rd32(Rel(0x58AE34)) == Room &&
+                      rd32(Rel(0x58AE24)) == ScenePointer && rd32(Rel(0x58AE28)) == VisibleCount && rd32(Rel(0x58AE2C)) == VisibleArray &&
+                      rd32(Rel(0x58AE30)) == GroupCounts && rd32(Rel(0x58AD8C)) == 0xE5900074u && rd32(DrawLoop) == 0xE92D4FF0u &&
+                      rd32(Rel(0x58B500)) == 0xE59419E0u && rd32(Rel(0x58B510)) == 0xE2868B1Du && rd32(Rel(0x58B5A0)) == 0xE2868B1Bu &&
                       (bl & 0xFF000000u) == 0xEB000000u && BuilderCall + 8 + (static_cast<u32>(static_cast<int32_t>(bl << 8) >> 6)) == Builder;
     if (!ours) {
         std::fprintf(stderr, "msr: level pieces: not this game's code, the 3DS's budget of 300 stays\n");

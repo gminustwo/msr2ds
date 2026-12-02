@@ -39,9 +39,10 @@ namespace {
 
 using u32 = std::uint32_t;
 
-constexpr u32 GuiManagerPointer = 0x76F240;
-constexpr u32 RootVtable = 0x6E5248, IngameRootVtable = 0x6E4C98, ContainerVtable = 0x6E5548, SpriteVtable = 0x6E5FF8,
-              LabelVtable = 0x6E5DAC, TextVtable = 0x6E5CA0, GridVtable = 0x6E4DB8;
+// (the North American game's; the running release's, looked up once: release.h)
+GameAddrOnce GuiManagerPointer{0x76F240};
+GameAddrOnce RootVtable{0x6E5248}, IngameRootVtable{0x6E4C98}, ContainerVtable{0x6E5548}, SpriteVtable{0x6E5FF8},
+             LabelVtable{0x6E5DAC}, TextVtable{0x6E5CA0}, GridVtable{0x6E4DB8};
 constexpr u32 ObjectSize = 0x160;   // the fields read here lie below
 constexpr std::size_t MaxItems = 6000, MaxNodes = 2400;
 // Containers that clip what they hold to their rectangle (by name hash): the pause map's view (MinimapHang)
@@ -99,7 +100,7 @@ void Push(const MsrGuiItem& item) {
 // game", then by a pointer to it inside the grid, the user: "pick a different map look at it. then hit b to go back to
 // the game and then pause to look at the map again it disappears": the surface's grid made again had its drawing object
 // elsewhere.) Only the cells inside the clip, and none whose tile is wholly transparent (cached per tile).
-constexpr u32 GridMeshVtable = 0x6E78C0, GridDrawVtable = 0x6E8560;
+GameAddrOnce GridMeshVtable{0x6E78C0}, GridDrawVtable{0x6E8560};
 
 u32 GridMesh(u32 o, u32 cols, u32 rows) {
     const u32 draw = rd32(o + 0xF4);

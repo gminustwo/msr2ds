@@ -336,7 +336,11 @@ def patchable_instructions(an):
         line = line.split('#')[0].strip()
         if not line:
             continue
-        value = int(line, 0)
+        listed = int(line, 0)
+        value = an.here(listed)   # (the North American game's address, this program's: analyze.py)
+        if value is None:
+            print('patchable.txt: 0x%08X has no counterpart in this program' % listed, file=sys.stderr)
+            continue
         key = (value & ~1, value & 1)
         if key not in an.insns:
             print('patchable.txt: no instruction at 0x%08X in this program' % value, file=sys.stderr)

@@ -1,0 +1,10 @@
+# Addresses release_map.py cannot find by itself (release_map_japan.inc): the North American game's, the Japanese
+# game's, and how many bytes from there (hex, 4 when left out).
+
+# The heap set-up (0x51BBC4, patches.cpp WidenPackageHeap): the package heap's size. The North American game's
+# add r5, r5, #0x1400000 (20 MB); the Japanese game's 21.3 MB, add r5, r5, #0x1500000 then add r5, r5, #0x4b000.
+51BC00 51CAB8
+
+# The suit swap's stub and mailbox (src/msr/suit_swap.h) in the zeros after the code: the Japanese game's code ends at
+# 0x6C58EC, its read-only data starts at 0x6C6000, both 0x1000 later than the North American game's.
+6C49E8 6C59E8 618
