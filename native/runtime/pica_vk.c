@@ -24,6 +24,7 @@
  *     command list. A texture whose bytes change after it was used in the current batch gets a new image.
  * Fog (mode 5) and stencil (D24S8) as in pica_sw.c. Not yet: gas, procedural textures, cube/shadow/projected textures, logic ops. */
 #include "pica_int.h"
+#include "runtime.h"
 #include "msr/msr.h"
 #include <vulkan/vulkan.h>
 #include "vk_push.h"
@@ -234,27 +235,53 @@ static void set_free_dead(BatchSet *b) {
     b->nsbuf = 0;
 }
 
-/* PWR_GX_STATS: where a command list's time goes (main.c prints it with the 2 s stats) */
+/* where a command list's time goes: main.c's GX line in the log (always, #37: ~550 clock readings a frame, ~20 us), and
+   gsp.c's PWR_GX_STATS lines */
 unsigned long long g_prof_hash_ns, g_prof_wb_ns, g_prof_flush_ns, g_prof_draw_ns, g_prof_list_ns, g_prof_fence_ns, g_prof_tex_ns;
-static int prof_on = -1;
 uint64_t prof_ns(void) {
-    if (prof_on < 0) prof_on = getenv("PWR_GX_STATS") != NULL;
-    if (!prof_on) return 0;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
 static uint64_t hash_mem_(uint32_t addr, uint32_t size);
 static uint64_t hash_mem(uint32_t addr, uint32_t size) { uint64_t t0 = prof_ns(), h = hash_mem_(addr, size); g_prof_hash_ns += prof_ns() - t0; return h; }
-static uint64_t hash_mem_(uint32_t addr, uint32_t size) {
-    /* four independent lanes: one multiply chain was latency-bound (~1.5 bytes per cycle), and every texture and
-       target in use is hashed once per command list */
+static uint64_t hash_bytes(const uint8_t *p, uint32_t size);
+static uint64_t hash_mem_(uint32_t addr, uint32_t size) { return hash_bytes(g_mem + addr, size); }
+static uint64_t hash_bytes(const uint8_t *p, uint32_t size) {
+    /* four independent lanes: one multiply chain was latency-bound (~1.5 bytes per cycle) */
     uint64_t h[4] = { 0x9E3779B97F4A7C15ull ^ size, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull };
-    const uint8_t *p = g_mem + addr;
     uint32_t i = 0;
     for (; i + 32 <= size; i += 32)
         for (int l = 0; l < 4; l++) { uint64_t v; memcpy(&v, p + i + 8 * l, 8); h[l] = (h[l] ^ v) * 0x100000001B3ull; h[l] ^= h[l] >> 29; }
     uint64_t r = h[0] ^ (h[1] * 0x9E3779B97F4A7C15ull) ^ (h[2] * 0xC2B2AE3D27D4EB4Full) ^ (h[3] * 0x165667B19E3779F9ull);
     for (; i < size; i++) r = (r ^ p[i]) * 0x100000001B3ull;
     return r;
+}
+/* (#37) A cached texture, target or copy is hashed again only when something wrote one of its pages after its last hash
+   (runtime.c: the game's cache flushes, GX commands, file reads, our write-backs): before, each was hashed again in every
+   command list that used it. gen 0: never hashed, always checked. PWR_VK_HASH_CHECK=1: hashed anyway, and a change no
+   tracked write explains is logged (and taken). */
+unsigned long long g_vk_hash_bytes, g_vk_hash_skipped;   /* bytes hashed, and bytes a check did not need to hash (main.c) */
+static uint64_t hash_note(uint32_t addr, uint32_t size, uint32_t *gen) { *gen = rt_mem_gen(); g_vk_hash_bytes += size; return hash_mem(addr, size); }
+/* the guest bytes of [addr, addr + size) differ from *hash: then *hash is theirs (with *gen) */
+static int hash_check(void) { static int on = -1; if (on < 0) on = getenv("PWR_VK_HASH_CHECK") != NULL; return on; }
+static int bytes_changed(uint32_t addr, uint32_t size, uint64_t *hash, uint32_t *gen, const char *what) {
+    const int check = hash_check();
+    const uint32_t g = rt_mem_gen();
+    if (*gen && !rt_mem_written_since(addr, addr + size, *gen)) {
+        g_vk_hash_skipped += size;
+        if (check) {
+            const uint64_t h = hash_mem(addr, size);
+            if (h != *hash) {
+                static int told; if (told++ < 50) fprintf(stderr, "pica_vk: hash check: the %s at %08x (%u bytes) changed without a write the tracking saw\n", what, addr, size);
+                *hash = h; *gen = g; return 1;
+            }
+        }
+        *gen = g; return 0;
+    }
+    g_vk_hash_bytes += size;
+    const uint64_t h = hash_mem(addr, size);
+    *gen = g;
+    if (h == *hash) return 0;
+    *hash = h; return 1;
 }
 
 /* ---------------- batch / command buffers ---------------- */
@@ -303,9 +330,10 @@ static void begin_batch(void) {
 }
 
 /* ---------------- render targets ---------------- */
-typedef struct { uint32_t addr, w, h; int fmt, depth; Img im; uint64_t hash; int synced; uint32_t dirty_batch, checked_list, last_batch, seg_id; void *seg_color; VkDeviceSize dl_off;
+typedef struct { uint32_t addr, w, h; int fmt, depth; Img im; uint64_t hash; uint32_t hgen; int synced; uint32_t dirty_batch, checked_list, last_batch, seg_id; void *seg_color; VkDeviceSize dl_off;
                  int pending_clear; uint8_t clear_px[4], clear_st; Img down; int sub; uint32_t use_seq, frame_last, frames;
                  int read_back;
+                 int fill_lazy; uint32_t fill_value, fill_width, fill_phase;
                  int wb_pending, wb_set; const uint8_t *wb_ptr; int wb_scale; } Surf;   /* wb_scale: a depth download's scale */   /* a download not yet in guest memory: in set wb_set's ring */   /* read_back: a depth target whose bytes the game copies (GX), written back too */   /* clear_px: RGBA8, or float depth; clear_st: stencil;
                                                                           down: guest-size copy for write-back when cur_scale > 1;
                                                                           sub: a depth window into a larger depth target (see depth_window);
@@ -375,18 +403,36 @@ static void decode_px(const Surf *s, const uint8_t *p, uint8_t *o) {
     }
 }
 
-/* GX MemoryFill over exactly a known target: the next batch clears the image on the GPU instead of uploading */
-void pica_vk_filled(uint32_t start, uint32_t end) {
+/* GX MemoryFill over exactly a known target: the next batch clears the image on the GPU instead of uploading. Its bytes
+   are the fill's value (width bytes from start, little-endian), so their hash is made from that only when a check needs
+   it (surf_fill_hash, #37): the scene's targets are filled every frame and mostly written back before any check. */
+void pica_vk_filled(uint32_t start, uint32_t end, uint32_t value, uint32_t width) {
     GL_FWD_VOID(pica_gl_filled(start, end));
     if (state != 1) return;
     if (vtrace) fprintf(stderr, "vk: fill %08x-%08x\n", start, end);
+    const uint32_t written = width ? start + (end - start) / width * width : start;   /* (gsp.c memory_fill: whole values) */
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];
         if (s->addr < start || s->addr + surf_size(s) > end) continue;   /* the fill covers the whole surface */
         decode_px(s, g_mem + s->addr, s->clear_px);
         s->clear_st = s->depth && s->fmt == 3 ? g_mem[s->addr + 3] : 0;   /* D24S8: stencil in the top byte */
-        s->pending_clear = 1; s->hash = hash_mem(s->addr, surf_size(s)); s->synced = 1;
+        s->pending_clear = 1; s->synced = 1;
+        if (width >= 2 && width <= 4 && s->addr + surf_size(s) <= written) {
+            s->fill_lazy = 1; s->fill_value = value; s->fill_width = width; s->fill_phase = (s->addr - start) % width; s->hgen = rt_mem_gen();
+        } else { s->fill_lazy = 0; s->hash = hash_note(s->addr, surf_size(s), &s->hgen); }
     }
+}
+/* a filled target's hash, from the fill's value */
+static void surf_fill_hash(Surf *s) {
+    if (!s->fill_lazy) return;
+    s->fill_lazy = 0;
+    const uint32_t n = surf_size(s);
+    uint8_t *b = malloc(n);
+    if (!b) { s->hash = 0; s->hgen = 0; return; }   /* (checked against the bytes: taken as changed) */
+    for (uint32_t i = 0; i < n && i < 12; i++) b[i] = (uint8_t)(s->fill_value >> (8 * ((s->fill_phase + i) % s->fill_width)));
+    for (uint32_t k = 12; k < n; k *= 2) memcpy(b + k, b, k < n - k ? k : n - k);   /* (12 bytes: a whole number of 2, 3 or 4) */
+    g_vk_hash_bytes += n; s->hash = hash_bytes(b, n);
+    free(b);
 }
 
 /* space for an upload in this batch: the upload ring, or for a big one (a target at a high internal resolution: 38 MB
@@ -442,11 +488,13 @@ static int surf_upload_(Surf *s) {
         VkBufferImageCopy sc = { .bufferOffset = so, .imageSubresource = { VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1 }, .imageExtent = { W, h * S, 1 } };
         vkCmdCopyBufferToImage(cb_up, sb, s->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &sc);
     }
-    s->hash = hash_mem(s->addr, surf_size(s)); s->synced = 1; g_vk_uploads++;
+    s->hash = hash_note(s->addr, surf_size(s), &s->hgen); s->fill_lazy = 0; s->synced = 1; g_vk_uploads++;
     return 0;
 }
 
 /* image (downloaded to dlbuf) -> guest bytes */
+/* a write-back's bytes are in guest memory: what else is cached over them sees the write, the target its own hash */
+static void surf_written(Surf *s) { rt_mem_written(s->addr, s->addr + surf_size(s)); s->hash = hash_note(s->addr, surf_size(s), &s->hgen); s->fill_lazy = 0; s->synced = 1; }
 /* a download -> the guest's tiled layout at dst (guest memory: to_guest, which also notes its hash) */
 static void surf_detile(Surf *s, const uint8_t *src, uint8_t *dst, int to_guest) {
     uint32_t w = s->w, h = s->h, bpp = surf_bpp(s);
@@ -469,7 +517,7 @@ static void surf_detile(Surf *s, const uint8_t *src, uint8_t *dst, int to_guest)
             if (s->fmt != 0) q[2] = (uint8_t)(v >> 16);
             if (s->fmt == 3) q[3] = has_stencil ? st[k] : 0;
         }
-        if (to_guest) { s->hash = hash_mem(s->addr, surf_size(s)); s->synced = 1; }
+        if (to_guest) surf_written(s);
         return;
     }
     {   /* PWR_VK_DUMPSURF=<hex addr>[,<hex addr>] or all (every FCRAM target): write that target to surf_<addr>.ppm (rgb) and _a.pgm (alpha), top row first */
@@ -507,7 +555,7 @@ static void surf_detile(Surf *s, const uint8_t *src, uint8_t *dst, int to_guest)
                 if (bpp == 4) { p[0] = c[3]; p[1] = c[2]; p[2] = c[1]; p[3] = c[0]; }
                 else { p[0] = c[2]; p[1] = c[1]; p[2] = c[0]; }
             }
-        if (to_guest) { s->hash = hash_mem(s->addr, surf_size(s)); s->synced = 1; }
+        if (to_guest) surf_written(s);
         return;
     }
     for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
@@ -522,7 +570,7 @@ static void surf_detile(Surf *s, const uint8_t *src, uint8_t *dst, int to_guest)
         default: v = (r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | (a >> 4); p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); break;
         }
     }
-    if (to_guest) { s->hash = hash_mem(s->addr, surf_size(s)); s->synced = 1; }
+    if (to_guest) surf_written(s);
 }
 
 static void surf_writeback(Surf *s, const uint8_t *src) { surf_detile(s, src, g_mem + s->addr, 1); }
@@ -623,7 +671,7 @@ static void set_next(void) {
 }
 
 /* ---------------- textures ---------------- */
-typedef struct { uint32_t addr, w, h; int fmt, levels; Img im; uint64_t hash; uint32_t checked_list, used_batch, last_batch;
+typedef struct { uint32_t addr, w, h; int fmt, levels; Img im; uint64_t hash; uint32_t hgen, checked_list, used_batch, last_batch;
                  uint64_t rep_key; Img rep; int rep_extra; int find_pending; unsigned dump_gen;
                  int glyph_sheet; unsigned glyph_ver; } Tex;   /* glyph_sheet: one of the game's face-button icon sheets (msr/glyphs.cpp) */   /* rep: a texture pack's replacement (msr/textures.cpp), rep_extra
                                                                           more mip levels than the game's (its scale, as a power of two) */
@@ -681,7 +729,7 @@ static int tex_upload_(Tex *t) {
    the copied memory rows end up at the top of the texture's image rows), recorded after the draws so far. tex_get uses
    it while the texture's guest bytes still hold what that copy wrote. */
 static void seal(void);
-typedef struct { uint32_t addr, w, h, fmt, span, checked_list; uint64_t hash; int valid, deferred; uint32_t cw, ch, batch; Img im; } CopyAlias;
+typedef struct { uint32_t addr, w, h, fmt, span, checked_list, hgen; uint64_t hash; int valid, deferred; uint32_t cw, ch, batch; Img im; } CopyAlias;
 /* deferred: its guest bytes are not written (only the image has the copy); cw x ch: the part written (a TextureCopy of a
    target: its width, the first ch memory rows), batch: the batch holding the GPU work */
 #define MAX_ALIAS 8
@@ -736,7 +784,8 @@ static void alias_writeback(CopyAlias *a, int can_flush) {
             q[0] = c[3]; q[1] = c[2]; q[2] = c[1]; q[3] = c[0];   /* RGBA8 in memory: A, B, G, R */
         }
     }
-    a->hash = hash_mem(a->addr, a->span); a->checked_list = list_no;
+    rt_mem_written(a->addr, a->addr + a->span);
+    a->hash = hash_note(a->addr, a->span, &a->hgen); a->checked_list = list_no;
 }
 static void aliases_writeback(uint32_t start, uint32_t end, int can_flush) {
     for (int i = 0; i < MAX_ALIAS; i++) { CopyAlias *a = &aliases[i]; if (a->valid && a->deferred && start < a->addr + a->span && a->addr < end) alias_writeback(a, can_flush); }
@@ -785,9 +834,11 @@ int pica_vk_texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_l
                        .dstOffset = { 0, (int32_t)((H - s->h) * S), 0 }, .extent = { s->w * S, s->h * S, 1 } };
     vkCmdCopyImage(cb_draw, s->im.img, VK_IMAGE_LAYOUT_GENERAL, a->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &ic);
     barrier_all(cb_draw, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT);
+    const int again = a->hgen && a->addr == out && a->span == span;   /* the same copy as last frame: its bytes' hash still holds */
     a->addr = out; a->w = W; a->h = H; a->fmt = (uint32_t)s->fmt; a->span = span; a->valid = 1;
     a->deferred = 1; a->cw = s->w; a->ch = s->h; a->batch = batch_no;   /* guest bytes made from the image when needed */
-    a->hash = hash_mem(out, span); a->checked_list = list_no;
+    if (again) bytes_changed(out, span, &a->hash, &a->hgen, "copy"); else a->hash = hash_note(out, span, &a->hgen);
+    a->checked_list = list_no;
     return 1;
 }
 
@@ -817,7 +868,7 @@ int pica_vk_transfer_gpu(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t ou
     CopyAlias *src = NULL;
     for (int i = 0; i < MAX_ALIAS; i++) if (aliases[i].valid && aliases[i].addr == in && aliases[i].w == iw && aliases[i].h == ih && aliases[i].fmt == 0) src = &aliases[i];
     if (!src) return 0;
-    if (src->checked_list != list_no) { src->checked_list = list_no; if (hash_mem(in, src->span) != src->hash) { src->valid = 0; return 0; } }
+    if (src->checked_list != list_no) { src->checked_list = list_no; if (bytes_changed(in, src->span, &src->hash, &src->hgen, "copy")) { src->valid = 0; return 0; } }
     for (int i = 0; i < MAX_ALIAS; i++) if (&aliases[i] != src && aliases[i].valid && aliases[i].addr < out + ow * oh * 4 && out < aliases[i].addr + aliases[i].span) aliases[i].valid = 0;
     uint32_t S = (uint32_t)cur_scale;
     CopyAlias *a = NULL;
@@ -839,9 +890,11 @@ int pica_vk_transfer_gpu(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t ou
                        .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = { { 0, 0, 0 }, { (int)(ow * S), (int)(oh * S), 1 } } };
     vkCmdBlitImage(cb_draw, src->im.img, VK_IMAGE_LAYOUT_GENERAL, a->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
     barrier_all(cb_draw, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+    const int again = a->hgen && a->addr == out && a->span == ow * oh * 4;   /* (as in pica_vk_texture_copy) */
     a->addr = out; a->w = ow; a->h = oh; a->fmt = 0; a->span = ow * oh * 4; a->valid = 1;
     a->deferred = 1; a->cw = ow; a->ch = oh; a->batch = batch_no;
-    a->hash = hash_mem(out, a->span); a->checked_list = list_no;
+    if (again) bytes_changed(out, a->span, &a->hash, &a->hgen, "copy"); else a->hash = hash_note(out, a->span, &a->hgen);
+    a->checked_list = list_no;
     bloom_out_note(out, flags);
     return 1;
 }
@@ -852,7 +905,7 @@ static VkImageView alias_view(uint32_t addr, uint32_t w, uint32_t h, int fmt, in
     for (int i = 0; i < MAX_ALIAS; i++) {
         CopyAlias *a = &aliases[i];
         if (!a->valid || a->addr != addr || a->w != w || a->h != h || (int)a->fmt != fmt) continue;
-        if (a->checked_list != list_no) { a->checked_list = list_no; if (hash_mem(addr, a->span) != a->hash) { a->valid = 0; return VK_NULL_HANDLE; } }
+        if (a->checked_list != list_no) { a->checked_list = list_no; if (bytes_changed(addr, a->span, &a->hash, &a->hgen, "copy")) { a->valid = 0; return VK_NULL_HANDLE; } }
         return a->im.view;
     }
     return VK_NULL_HANDLE;
@@ -1008,12 +1061,11 @@ static VkImageView tex_get_(int unit, int *full) {
         t->addr = addr; t->w = w; t->h = h; t->fmt = fmt; t->levels = levels;
         img_create_mip(&t->im, w, h, (uint32_t)levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         to_general(cb_up, t->im.img, VK_IMAGE_ASPECT_COLOR_BIT);
-        t->hash = hash_mem(addr, size); t->checked_list = list_no; need = 1;
+        t->hash = hash_note(addr, size, &t->hgen); t->checked_list = list_no; need = 1;
     } else if (t->checked_list != list_no) {
         t->checked_list = list_no;
-        uint64_t hh = hash_mem(addr, size);
-        if (hh != t->hash) {
-            t->hash = hh; need = 1;
+        if (bytes_changed(addr, size, &t->hash, &t->hgen, "texture")) {
+            need = 1;
             if (t->used_batch == batch_no) {   /* already sampled in this batch: the new bytes go to a new image */
                 img_retire(&t->im);
                 img_create_mip(&t->im, w, h, (uint32_t)levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1042,7 +1094,7 @@ static VkImageView tex_get_(int unit, int *full) {
     if (g_msr_dump_gen && (need || t->dump_gen != g_msr_dump_gen)) {   /* "Dump game textures": offered once (msr/textures.cpp) */
         t->dump_gen = g_msr_dump_gen; msr_texture_dump(g_mem + addr, w, h, fmt, t->hash);
     }
-    if (need && tex_upload(t)) { t->checked_list = 0; t->hash = 0; *full = 1; return NULL; }   /* hash 0: re-upload after the flush */
+    if (need && tex_upload(t)) { t->checked_list = 0; t->hash = 0; t->hgen = 0; *full = 1; return NULL; }   /* hash 0: re-upload after the flush */
     if (t->rep_key && !t->rep.img) tex_replace(t);
     t->used_batch = t->last_batch = batch_no;
     if (t->rep.img) { tex_lod_extra[unit] = t->rep_extra; tex_packed[unit] = 1; return t->rep.view; }
@@ -1961,6 +2013,7 @@ void pica_vk_state_reset(void) {
     scanouts_drop();
     aliases_drop();
     for (int i = 0; i < ntex; i++) texs[i].checked_list = 0;
+    rt_mem_written_all();   /* every cached texture's bytes are checked again */
     list_no++;
 }
 
@@ -2113,7 +2166,8 @@ static void surf_sync(Surf *t) {
     if (t->checked_list == list_no) return;   /* guest bytes only change between command lists (or by our own write-back) */
     t->checked_list = list_no;
     wb_complete_range(t->addr, t->addr + surf_size(t), t);   /* another target's (same bytes, another size) still on its way */
-    if (!t->synced || hash_mem(t->addr, surf_size(t)) != t->hash) { surf_upload(t); t->pending_clear = 0; }
+    if (t->fill_lazy && (hash_check() || rt_mem_written_since(t->addr, t->addr + surf_size(t), t->hgen))) surf_fill_hash(t);
+    if (!t->synced || bytes_changed(t->addr, surf_size(t), &t->hash, &t->hgen, "target")) { surf_upload(t); t->pending_clear = 0; }
     if (t->pending_clear) {
         t->pending_clear = 0;
         if (t->depth) {

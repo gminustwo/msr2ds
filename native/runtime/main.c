@@ -732,6 +732,44 @@ static void settings_line(int fps) {
             aniso_text, k_power_saving() ? "on" : "off", msr_settings_wide_culling() ? "the wider view drawn" : "only the 3DS's view drawn",
             cpu, k_cpu_threads(), cpu_features(), memory_gb(), memory_free_gb());
 }
+volatile uint64_t g_main_tick_late_ns;   /* how late the main loop gave the VBlank ticks (gsp.c) */
+/* (#37) The game's frames that missed their VBlank (shown twice: the judder players see at 60 FPS on a phone that keeps
+   up on average) beside the others, per frame (gsp.c frame_split): the frame thread's work, its waits for the run token
+   and its own GX time in that work, the GX commands' time, and how late the VBlank came. Which of them grows in the
+   frames that miss says what to look at. */
+static void missed_line(void) {
+    extern double g_frame_split[2][5]; extern unsigned g_frame_split_n[2];
+    static double last[2][5]; static unsigned last_n[2];
+    double f[2][5]; unsigned n[2];
+    for (int k = 0; k < 2; k++) {
+        n[k] = g_frame_split_n[k] - last_n[k]; last_n[k] = g_frame_split_n[k];
+        for (int i = 0; i < 5; i++) { f[k][i] = n[k] ? (g_frame_split[k][i] - last[k][i]) / n[k] : 0; last[k][i] = g_frame_split[k][i]; }
+    }
+    if (!n[0] && !n[1]) return;
+    if (!n[1]) {
+        fprintf(stderr, "native: no frame missed its VBlank (%u); per frame: the game's thread at work %.1f ms (waiting for its turn %.1f, its GX commands "
+                "and its waits for the GX thread %.1f), GX commands %.1f ms, the VBlank late %.1f ms\n", n[0], f[0][0], f[0][1], f[0][2], f[0][3], f[0][4]);
+        return;
+    }
+    fprintf(stderr, "native: frames that missed their VBlank: %u of %u; per frame, those / the others: the game's thread at work %.1f / %.1f ms "
+            "(waiting for its turn %.1f / %.1f, its GX commands and its waits for the GX thread %.1f / %.1f), GX commands %.1f / %.1f ms, "
+            "the VBlank late %.1f / %.1f ms\n", n[1], n[0] + n[1], f[1][0], f[0][0], f[1][1], f[0][1], f[1][2], f[0][2], f[1][3], f[0][3], f[1][4], f[0][4]);
+}
+/* (#37) where the GX commands' time goes, per game frame: the command lists (their draws, the texture lookups in them,
+   their submissions), hashing guest memory to catch the game's writes, render targets written back to guest memory, waits
+   for the GPU; and the VBlanks held back because the GX thread was behind */
+static void gx_line(unsigned frames) {
+    extern unsigned long long g_prof_hash_ns, g_prof_wb_ns, g_prof_flush_ns, g_prof_draw_ns, g_prof_list_ns, g_prof_fence_ns, g_prof_tex_ns;
+    extern unsigned g_gsp_vblanks, g_gsp_vblanks_held;
+    static unsigned long long l_list, l_draw, l_tex, l_flush, l_fence, l_wb, l_hash; static unsigned l_vb, l_held;
+    const double fr = frames ? frames : 1;
+    if (frames) fprintf(stderr, "native: GX per frame: command lists %.2f ms (drawing %.2f, of it textures %.2f; submitting %.2f), hashing %.2f, write-backs %.2f, "
+                        "waits for the GPU %.2f; VBlanks held back for the GX thread: %u of %u\n", (g_prof_list_ns - l_list) / 1e6 / fr, (g_prof_draw_ns - l_draw) / 1e6 / fr,
+                        (g_prof_tex_ns - l_tex) / 1e6 / fr, (g_prof_flush_ns - l_flush) / 1e6 / fr, (g_prof_hash_ns - l_hash) / 1e6 / fr, (g_prof_wb_ns - l_wb) / 1e6 / fr,
+                        (g_prof_fence_ns - l_fence) / 1e6 / fr, g_gsp_vblanks_held - l_held, g_gsp_vblanks - l_vb);
+    l_list = g_prof_list_ns; l_draw = g_prof_draw_ns; l_tex = g_prof_tex_ns; l_flush = g_prof_flush_ns; l_fence = g_prof_fence_ns; l_wb = g_prof_wb_ns; l_hash = g_prof_hash_ns;
+    l_vb = g_gsp_vblanks; l_held = g_gsp_vblanks_held;
+}
 /* Every 2 s, per game frame: the game's frame thread at work (the frame less its time waiting or asleep: kernel.c), the
    GX commands' time (the worker's, and the small ones the game's thread runs), the GPU's drawing (the 3D batches'
    timestamps, not the upscaling and HUD after them), and the processor threads the program kept busy. With the frame
@@ -951,6 +989,7 @@ int main(int argc, char **argv) {
             prev = t;
         }
         fps = g_fps;
+        { extern double g_gsp_frame_period_ms; g_gsp_frame_period_ms = fps <= 30 ? 1000.0 / 30 : 1000.0 / fps; }   /* (gsp.c: frames that missed their VBlank) */
         extern double g_main_part_max[5]; double pt0 = now_s(), pt1, pt2, pt3, pt4;   /* PWR_HITCH: each part's longest */
         stage_set(STAGE_MAIN, "reading input");
         input_update(); pt1 = now_s();
@@ -983,6 +1022,7 @@ int main(int argc, char **argv) {
                 const double step = (fps > 60 ? 1.0 / fps : 1.0 / 60.0) * (fps <= 30 && !off && keeping_up ? 2 : 1);
                 const double late = now_s() - next;
                 k_vblank_mark((uint64_t)(step * 1e9), late > 0 ? (uint64_t)(late * 1e9) : 0);
+                if (late > 0 && late < 0.25) g_main_tick_late_ns += (uint64_t)(late * 1e9);   /* (gsp.c: frames that missed their VBlank) */
                 gsp_vblank();
             }
         }
@@ -995,18 +1035,23 @@ int main(int argc, char **argv) {
         if (!video_frame()) break;
         stage_set(STAGE_MAIN, NULL);   /* (the wait for the next tick and the 2 s stats) */
 #ifdef __ANDROID__
-        {   /* performance hints (#37, android.c): each game frame, its target and the busiest of the game's thread (the
-               frame less its time asleep or waiting, kernel.c) and the GX worker, as the 2 s load line counts them */
+        {   /* performance hints (#37, android.c): each game frame, the busiest of the game's thread (the frame less its time
+               asleep or waiting, kernel.c) and the GX worker, as the 2 s load line counts them, against 80% of the frame: the
+               rest of it (waking the game at the VBlank, the presentation, the GX commands the game waits for) needs room
+               too. A frame that missed its VBlank is reported whole, so the clock goes up. 2.5.0 reported ~10 ms against
+               16.7 at 60 FPS, and Android could lower the clock while one frame in seven still missed its VBlank. */
             extern volatile uint64_t g_k_frame_idle_ns; extern unsigned long long g_gx_busy_ns; extern unsigned g_gsp_top_swaps;
             static unsigned last_swaps; static double last_t; static uint64_t last_idle; static unsigned long long last_gx;
             const unsigned swaps = g_gsp_top_swaps;
             if (swaps != last_swaps) {
                 const double t = now_s(); const uint64_t idle = g_k_frame_idle_ns; const unsigned long long gx = g_gx_busy_ns;
                 if (last_t > 0 && swaps - last_swaps == 1) {
+                    const double period = 1.0 / g_fps;
                     const double frame = t - last_t, game = frame - (double)(idle - last_idle) / 1e9, gx_s = (double)(gx - last_gx) / 1e9;
                     double work = game > gx_s ? game : gx_s;
                     if (work > frame) work = frame;
-                    msr_android_perf_frame((int64_t)(1e9 / g_fps), work > 0 ? (int64_t)(work * 1e9) : 0);
+                    if (frame > period * 1.5) work = frame;   /* (a VBlank missed) */
+                    msr_android_perf_frame((int64_t)(period * 0.8e9), work > 0 ? (int64_t)(work * 1e9) : 0);
                 }
                 last_swaps = swaps; last_t = t; last_idle = idle; last_gx = gx;
             }
@@ -1051,6 +1096,8 @@ int main(int argc, char **argv) {
                     frames, lists, draws, g_vid_presented, g_vid_acquire_fail, g_vid_present_fail, g_vid_last_err, (g_gsp_top_swaps - block_swaps) / span,
                     block_max_ms, block_over[0], block_over[1], block_over[2], span, dip ? ", a dip in its last 2 s" : "");
             load_line(span, g_gsp_top_swaps - block_swaps, block_max_ms, fps);
+            missed_line();
+            if (!video_gl()) gx_line(g_gsp_top_swaps - block_swaps);
             {   /* the main thread's waits in presenting, per presented frame (video.c) */
                 extern double g_vid_wait_fence, g_vid_wait_acquire, g_vid_wait_present, g_vid_wait_queue_gx, g_vid_gap_min, g_vid_gap_max; extern unsigned g_vid_gx_kept;
                 static unsigned last_presented, last_kept;
@@ -1083,10 +1130,10 @@ int main(int argc, char **argv) {
                         g_sw_tri_in, g_sw_tri_drawn, g_sw_px_cov, g_sw_px_zfail, g_sw_px_afail, g_sw_px_written, st.addr, st.format, sb.addr, sb.format);
             }
             extern unsigned long long g_vk_draws, g_vk_batches, g_vk_uploads, g_vk_tex_uploads, g_vk_passes, g_vk_gpu_us, g_vk_wait_us, g_vk_flush_us, g_vk_verts, g_vk_idx;
-            extern unsigned long long g_vk_gpu_depth_us, g_vk_gpu_flat_us, g_vk_passes_flat;
+            extern unsigned long long g_vk_gpu_depth_us, g_vk_gpu_flat_us, g_vk_passes_flat, g_vk_hash_bytes, g_vk_hash_skipped;
             extern unsigned g_vsgen_compiled, g_vsgen_failed;
             extern int pica_vk_npipes(void);
-            fprintf(stderr, "native: vk draws=%llu batches=%llu target-uploads=%llu tex-uploads=%llu vs-compiled=%u vs-failed=%u passes=%llu (%llu without depth) gpu-ms=%llu (passes with depth %llu, without %llu) fence-wait-ms=%llu verts=%llu idx=%llu pipelines=%d\n", g_vk_draws, g_vk_batches, g_vk_uploads, g_vk_tex_uploads, g_vsgen_compiled, g_vsgen_failed, g_vk_passes, g_vk_passes_flat, g_vk_gpu_us / 1000, g_vk_gpu_depth_us / 1000, g_vk_gpu_flat_us / 1000, g_vk_wait_us / 1000, g_vk_verts, g_vk_idx, pica_vk_npipes());
+            fprintf(stderr, "native: vk draws=%llu batches=%llu target-uploads=%llu tex-uploads=%llu vs-compiled=%u vs-failed=%u passes=%llu (%llu without depth) gpu-ms=%llu (passes with depth %llu, without %llu) fence-wait-ms=%llu verts=%llu idx=%llu pipelines=%d hashed-mb=%llu (not needed %llu)\n", g_vk_draws, g_vk_batches, g_vk_uploads, g_vk_tex_uploads, g_vsgen_compiled, g_vsgen_failed, g_vk_passes, g_vk_passes_flat, g_vk_gpu_us / 1000, g_vk_gpu_depth_us / 1000, g_vk_gpu_flat_us / 1000, g_vk_wait_us / 1000, g_vk_verts, g_vk_idx, pica_vk_npipes(), g_vk_hash_bytes >> 20, g_vk_hash_skipped >> 20);
             { extern unsigned long long g_gs_draws; if (g_gs_draws) fprintf(stderr, "native: geometry-shader draws=%llu (not implemented)\n", g_gs_draws); }
 #ifdef __linux__
             {   /* memory (#66: a phone with 12 GB ran out of it during the opening and froze): this program's resident set and

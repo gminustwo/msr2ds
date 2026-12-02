@@ -189,6 +189,7 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
             rt_mem_commit(buf, size);
             size_t n = msr_romfs_read(off, size, g_mem + buf);
             msr_romfs_note_read(off, n);
+            rt_mem_written(buf, buf + (uint32_t)n);   /* (the GPU sees what a read puts there: runtime.c) */
             cmd[0] = HDR(0x802, 2, 2); cmd[1] = RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xC; cmd[4] = buf; return;
         }
         size_t n;
@@ -204,6 +205,7 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
             rt_mem_commit(buf, size);
             n = fread(g_mem + buf, 1, size, ff->f);
         }
+        rt_mem_written(buf, buf + (uint32_t)n);   /* (the GPU sees what a read puts there: runtime.c) */
         cmd[0] = HDR(0x802, 2, 2); cmd[1] = RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xC; cmd[4] = buf; return;
     }
     case 0x803: {   /* Write(offset u64, size, flush, buffer) -> bytes written */

@@ -86,5 +86,5 @@ int  pica_vk_vs_ready(void);            /* ...and this draw's can now (phones: n
 void pica_vk_draw(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t *vlist_slot, uint32_t nvlist,
                   const uint32_t *slots, uint32_t n, int topo);
 void pica_vk_flush(void);
-void pica_vk_filled(uint32_t start, uint32_t end);   /* gsp: a MemoryFill wrote [start, end) */               /* end of a command list: finish GPU work, write render targets back */
+void pica_vk_filled(uint32_t start, uint32_t end, uint32_t value, uint32_t width);   /* gsp: a MemoryFill wrote [start, end): value, width bytes each */               /* end of a command list: finish GPU work, write render targets back */
 #endif

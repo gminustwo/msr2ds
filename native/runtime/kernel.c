@@ -151,7 +151,7 @@ static uint64_t frame_stamp_ns(const CPU *c, uint64_t now) {
    own condition variable (KC only for a caller that is not one) */
 static void give_token(KThread *self);
 void k_ev(int code, uint32_t a, uint32_t b);
-extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns;
+extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns, g_k_frame_token_ns;
 static int kwait_until_(uint64_t deadline);
 static int kwait_until(uint64_t deadline) {   /* the frame thread's time in it: main.c's load line */
     if (!cur || cur->index != g_k_frame_thread) return kwait_until_(deadline);
@@ -224,7 +224,8 @@ static void take_token(KThread *self) {
         t_blocked[self->index] = 1; pthread_cond_wait(&tcv[self->index], &K); t_blocked[self->index] = 0;
     }
     if (w0) k_ev(5, 0, 0);
-    if (w0) { uint64_t d = now_ns() - w0; if (lower) { ks_pre_ns += d; ks_pres++; } else { ks_wait_ns += d; ks_waits++; } }
+    if (w0) { uint64_t d = now_ns() - w0; if (lower) { ks_pre_ns += d; ks_pres++; } else { ks_wait_ns += d; ks_waits++; }
+              if (self->index == g_k_frame_thread) g_k_frame_token_ns += d; }   /* (#37: gsp.c's frames that missed their VBlank) */
     self->ready = 0;
     if (!self->abandon) running = self;
 }
@@ -432,6 +433,7 @@ static Timer *timer_for(KObject *o) {
 uint32_t g_k_limiter_lr;
 int g_k_frame_thread = -1;
 volatile uint64_t g_k_frame_idle_ns;
+volatile uint64_t g_k_frame_token_ns;   /* its waits for the run token (within its work) */
 static volatile int power_saving;
 void k_set_power_saving(int on) { power_saving = on != 0; }
 int k_power_saving(void) { return power_saving; }
