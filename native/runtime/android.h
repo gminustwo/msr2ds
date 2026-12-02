@@ -1,6 +1,7 @@
 /* The Android app's side of the program (android.c; the app is native/android, its Java side MsrActivity). */
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,6 +51,11 @@ int msr_android_bottom_available(void);
 int msr_android_bottom_poll(unsigned *serial, void **window, int *w, int *h);
 void msr_android_bottom_held(int held);
 unsigned msr_android_bottom_event(void);
+/* Performance hints (#37, Android's ADPF): the calling thread is one of the game's (kernel.c k_game_thread, the main
+   thread); each game frame, its target and how long its work took (the busiest of the game's thread and the GX worker),
+   in nanoseconds (main.c) */
+void msr_android_perf_thread(void);
+void msr_android_perf_frame(int64_t target_ns, int64_t work_ns);
 
 #ifdef __cplusplus
 }

@@ -73,6 +73,7 @@ static int hdr_mode;                 /* the swapchain now: 0 SDR, 1 HDR10 (PQ, B
 static int hdr_option;               /* 0 no HDR here, 1 the display is not in HDR mode, 2 HDR possible (msr_overlay_hdr) */
 static float disp_peak = 1000.f, disp_paper = 200.f;   /* nits: the display's peak, Windows' SDR content white */
 static int has_colorspace_ext, has_hdr_metadata;
+static int has_memory_budget;   /* VK_EXT_memory_budget: the GPU's memory in use, for the log (video_gpu_memory) */
 #ifdef __APPLE__
 /* MoltenVK takes the window's next CAMetalDrawable only when a submission first uses the swapchain image, inside
    vkQueueSubmit (vkAcquireNextImageKHR returns at once): there it sleeps until the compositor gives one back, and it did
@@ -856,7 +857,8 @@ void video_explain(const char *log) {
              "Reason: %s%s%s\nDetails: %s",
              init_error[0] ? init_error : "unknown", gl_error[0] ? "; OpenGL: " : "", gl_error, log && *log ? log : "the log");
     if (win) SDL_HideWindow(win);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "msr-native", text, NULL);
+    if (getenv("PWR_NO_MESSAGE_BOX")) fprintf(stderr, "video: (the message, left out: PWR_NO_MESSAGE_BOX) %s\n", text);   /* (tests) */
+    else SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "msr-native", text, NULL);
 }
 
 /* Vulkan: the window, the instance, the device and the presenter. probe (--renderer=auto): a device without Vulkan 1.3
@@ -1126,8 +1128,10 @@ static int vk_open(int win_w, int win_h, int probe) {
     if (getenv("PWR_MVK_LATE_DRAWABLE")) has_metal_objects = 0;   /* PWR_MVK_LATE_DRAWABLE=1: MoltenVK takes it in the submission (A/B) */
 #endif
     int diag_fault, diag_marks; vk_diag_wanted(dep, nde, &diag_fault, &diag_marks);   /* if the GPU is lost: where (vk_diag.c) */
+    for (uint32_t i = 0; i < nde; i++) if (!strcmp(dep[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) has_memory_budget = 1;
     free(dep);
-    if (safe_level >= 1) { has_push = 0; op_none = NULL; has_hdr_metadata = 0; has_metal_objects = 0; diag_fault = diag_marks = 0; }   /* safe levels: no optional device extensions (safe_begin) */
+    if (safe_level >= 1) { has_push = 0; op_none = NULL; has_hdr_metadata = 0; has_metal_objects = 0; diag_fault = diag_marks = 0; has_memory_budget = 0; }   /* safe levels: no optional device extensions (safe_begin) */
+    if (inst_version < VK_API_VERSION_1_1) has_memory_budget = 0;   /* (its query is 1.1's) */
 #ifdef VK_EXT_device_fault
     VkPhysicalDeviceFaultFeaturesEXT fault_have = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT },
                                      fault_on = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE };
@@ -1170,6 +1174,7 @@ static int vk_open(int win_w, int win_h, int probe) {
     if (diag_fault) { dext[ndext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME; en13.pNext = &fault_on; }
 #endif
     if (diag_marks) dext[ndext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
+    if (has_memory_budget) dext[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
     if (has_portability_subset) dext[ndext++] = "VK_KHR_portability_subset";
     if (vk_hw && has_push) dext[ndext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
     if (vk13 && has_hdr_metadata) dext[ndext++] = VK_EXT_HDR_METADATA_EXTENSION_NAME; else has_hdr_metadata = 0;
@@ -2385,6 +2390,22 @@ int video_frame(void) {
 #ifdef __ANDROID__
     bottom_update();   /* (before an early return: the app may wait for the bottom output to let go of its surface) */
 #endif
+    if (!use_gl) {   /* the GPU lost: no way back (vk_diag.h), the session ends with the reason (#101) */
+        {   /* PWR_TEST_GPU_LOST=<s>[,hang]: at that run time (from the first frame) the GPU taken as lost (without asking the
+               driver); with ",hang" the main thread then stuck, as in a driver that never returns, for the watchdog (main.c) */
+            static double at = -2, t0; static int hang;
+            if (at == -2) { const char *e = getenv("PWR_TEST_GPU_LOST"); at = e ? atof(e) : -1; hang = e && strstr(e, ",hang"); t0 = now_s(); }
+            if (at >= 0 && now_s() - t0 >= at) {
+                at = -1;
+                vk_diag_lost("a test (PWR_TEST_GPU_LOST)");
+                while (hang) k_sleep_ns(1000000000);
+            }
+        }
+        if (vk_diag_lost_where()) {
+            snprintf(init_error, sizeof init_error, "seen by %s", vk_diag_lost_where());
+            return frame_failed("the GPU was lost");
+        }
+    }
     if (!present_wanted()) return 1;   /* nothing new to show (#73) */
 #ifdef MSR_OPENGL
     if (use_gl) {
@@ -2653,6 +2674,25 @@ int video_frame(void) {
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) recreate_swapchain();
     if (r == VK_ERROR_SURFACE_LOST_KHR) surface_reset = 1;   /* (a new one next frame, as an acquire's) */
     return 1;
+}
+
+/* The GPU's own memory (its device-local heaps): this program's use and the driver's budget for it, and the heaps' size,
+   in bytes; 0 when the driver does not say (no VK_EXT_memory_budget). For the log's memory line (main.c): #101, a 2 GB
+   GTX 650 lost in play with an HD texture pack, could not show whether the card's memory had run out. */
+int video_gpu_memory(uint64_t *used, uint64_t *budget, uint64_t *size) {
+    static PFN_vkGetPhysicalDeviceMemoryProperties2 props2;
+    if (!has_memory_budget || !phys || !inst) return 0;
+    if (!props2) props2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties2");
+    if (!props2) return 0;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+    VkPhysicalDeviceMemoryProperties2 p = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &b };
+    props2(phys, &p);
+    *used = *budget = *size = 0;
+    for (uint32_t i = 0; i < p.memoryProperties.memoryHeapCount && i < VK_MAX_MEMORY_HEAPS; i++) {
+        if (!(p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+        *used += b.heapUsage[i]; *budget += b.heapBudget[i]; *size += p.memoryProperties.memoryHeaps[i].size;
+    }
+    return *size != 0;
 }
 
 int video_vk(VkPhysicalDevice *p, VkDevice *d, VkQueue *q, uint32_t *family) {

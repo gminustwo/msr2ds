@@ -37,6 +37,10 @@ void vk_diag_wanted(const VkExtensionProperties *have, uint32_t nhave, int *faul
 void vk_diag_init(VkDevice dev, VkQueue queue, int fault, int checkpoints);
 /* VK_ERROR_DEVICE_LOST seen (any thread): the report, once */
 void vk_diag_lost(const char *where);
+/* The GPU was lost: what saw it first (NULL: not lost). There is no way back from it (#101: a GTX 650 lost in play, the
+   picture and the game then frozen for good): video_frame ends the session, and the watchdog (main.c) when the driver
+   keeps the main thread from getting there. */
+const char *vk_diag_lost_where(void);
 #ifdef __cplusplus
 }
 #endif
