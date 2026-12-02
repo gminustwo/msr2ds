@@ -20,10 +20,11 @@
 #   PATH) and its own portable user folder beside it (no MSR_NATIVE_HOME); -Folder defaults to its folder
 # -Direct: msr-native-direct.exe beside the program instead, without arguments (the launcher writes it once the native
 #   code is built: the game without the launcher). The game is its grandchild (it runs msr-native.exe --direct).
+# -Build: the msr-native.exe of another build folder (e.g. build-dev), run as build's is: MSYS2's DLLs, the test folder
 param([int]$Seconds = 15, [string]$Shot = 'n', [string]$GameArgs = '--mute', [string]$Keys = '', [int]$After = 0, [string]$Folder = '',
-      [string]$Exe = '', [switch]$Direct)
+      [string]$Exe = '', [switch]$Direct, [string]$Build = '')
 $root = Split-Path (Split-Path $PSScriptRoot)
-$program = if ($Exe) { $Exe } else { Join-Path $root 'build\msr-native.exe' }   # not $exe: PowerShell names ignore case, that is -Exe
+$program = if ($Exe) { $Exe } elseif ($Build) { Join-Path (Join-Path $root $Build) 'msr-native.exe' } else { Join-Path $root 'build\msr-native.exe' }   # not $exe: PowerShell names ignore case, that is -Exe
 if ($Direct) { $program = Join-Path (Split-Path $program) 'msr-native-direct.exe'; $GameArgs = '' }
 $run = if ($Folder) { $Folder } elseif ($Exe) { Split-Path $Exe } else { Join-Path $root 'test' }
 $out = Join-Path $run 'shots'

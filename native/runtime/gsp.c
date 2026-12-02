@@ -9,6 +9,7 @@
  * It takes one command at a time out of a queue under G, executes it without G (a software draw can take a long
  * time and must not stall the host VBlank tick), then raises the completion interrupt. */
 #include "pica_int.h"
+#include "runtime.h"
 #include "release.h"
 #include "state.h"
 #include "msr/msr.h"
@@ -54,9 +55,34 @@ double g_main_iter_max_ms, g_main_part_max[5];   /* main.c: its longest loop pas
    frame ended (CLOCK_MONOTONIC, ms), and each frame over 200 ms, its length and the swap that ended it */
 volatile double g_frame_last_ms, g_long_frame_ms;
 volatile unsigned g_long_frame_end, g_long_frames;
+/* (#37) Why a game frame missed its VBlank, in the log (main.c): per frame, the frame thread's work (the frame less its
+   waits and sleeps, kernel.c) and in it its waits for the run token and its own GX time (commands it ran itself, waits
+   for the GX thread), the GX commands' time, and how late the VBlank came (the tick itself, or held back for the GX
+   thread), summed for the frames that missed it ([1]) and the others ([0]). Frames over 3.5 periods (loading) are left out. */
+double g_gsp_frame_period_ms;   /* main.c: the game's frame period */
+volatile uint64_t g_gsp_frame_gx_ns, g_gsp_vblank_late_ns;
+unsigned g_gsp_vblanks, g_gsp_vblanks_held;
+double g_frame_split[2][5]; unsigned g_frame_split_n[2];
+static int frame_thread_here(void) { extern int g_k_frame_thread; return g_k_frame_thread >= 0 && k_current_index() == g_k_frame_thread; }
+static void frame_split(double now) {
+    extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns, g_k_frame_token_ns, g_main_tick_late_ns; extern unsigned long long g_gx_busy_ns;
+    static uint64_t idle0, tok0, own0, late0, tick0; static unsigned long long gx0; static double t0;
+    const uint64_t idle = g_k_frame_idle_ns, tok = g_k_frame_token_ns, own = g_gsp_frame_gx_ns, late = g_gsp_vblank_late_ns, tick = g_main_tick_late_ns;
+    const unsigned long long gx = g_gx_busy_ns;
+    const double d = now - t0, p = g_gsp_frame_period_ms;
+    if (t0 > 0 && g_k_frame_thread >= 0 && p > 0 && d <= p * 3.5 && idle >= idle0) {
+        const int missed = d > p * 1.5;
+        double *f = g_frame_split[missed];
+        f[0] += d - (double)(idle - idle0) / 1e6; f[1] += (double)(tok - tok0) / 1e6; f[2] += (double)(own - own0) / 1e6;
+        f[3] += (double)(gx - gx0) / 1e6; f[4] += (double)(late - late0 + tick - tick0) / 1e6;
+        g_frame_split_n[missed]++;
+    }
+    t0 = now; idle0 = idle; tok0 = tok; own0 = own; late0 = late; tick0 = tick; gx0 = gx;
+}
 static void frame_time_note(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     double now = (double)ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6; static double last;
+    frame_split(now);
     if (last > 0 && now - last > 200) {
         g_long_frame_ms = now - last; g_long_frame_end = g_gsp_top_swaps;
         __atomic_add_fetch(&g_long_frames, 1, __ATOMIC_RELEASE);
@@ -114,7 +140,8 @@ static void push_irq_now(int id) {
 
 /* While TriggerCmdReqQueue waits for small command lists to finish (PWR_GX_SYNC_MAX), the interrupts they raise are held back
    and delivered after the call returns, as the game expects (it learns of completion only after the trigger returned). */
-static int irq_hold, nheld; static int held[64];
+static int irq_hold, nheld; static int held[64];   /* irq_hold: the TriggerCmdReqQueue calls waiting (several: #37) */
+void k_wait_outside_begin(const char *what), k_wait_outside_end(void);
 static void push_irq(int id) {
     if (irq_hold) {   /* one of each: a long hold must not overflow the game's 52-entry queue with VBlanks (that dropped the P3D) */
         for (int i = 0; i < nheld; i++) if (held[i] == id) return;
@@ -178,15 +205,16 @@ void gsp_stats(void) {
     { extern unsigned long long g_prof_hash_ns, g_prof_wb_ns, g_prof_flush_ns, g_prof_draw_ns, g_prof_list_ns, g_prof_fence_ns, g_prof_tex_ns;
       extern unsigned g_gsp_top_swaps; static unsigned last; double fr = g_gsp_top_swaps - last ? (double)(g_gsp_top_swaps - last) : 1; last = g_gsp_top_swaps;
       extern unsigned long long g_vk_gpu_us; static unsigned long long gpu_last;
+      static unsigned long long l_list, l_draw, l_tex, l_flush, l_fence, l_wb, l_hash;   /* (cumulative: main.c's GX line reads them too) */
       fprintf(stderr, "gx: per frame: lists %.2f ms = draws %.2f (textures %.2f) + flush %.2f + rest; waits for the GPU %.2f, write-backs %.2f (waits included); hashing %.2f; GPU busy %.2f\n",
-              g_prof_list_ns / 1e6 / fr, g_prof_draw_ns / 1e6 / fr, g_prof_tex_ns / 1e6 / fr, g_prof_flush_ns / 1e6 / fr, g_prof_fence_ns / 1e6 / fr,
-              g_prof_wb_ns / 1e6 / fr, g_prof_hash_ns / 1e6 / fr, (g_vk_gpu_us - gpu_last) / 1e3 / fr);
+              (g_prof_list_ns - l_list) / 1e6 / fr, (g_prof_draw_ns - l_draw) / 1e6 / fr, (g_prof_tex_ns - l_tex) / 1e6 / fr, (g_prof_flush_ns - l_flush) / 1e6 / fr,
+              (g_prof_fence_ns - l_fence) / 1e6 / fr, (g_prof_wb_ns - l_wb) / 1e6 / fr, (g_prof_hash_ns - l_hash) / 1e6 / fr, (g_vk_gpu_us - gpu_last) / 1e3 / fr);
       gpu_last = g_vk_gpu_us;
-      { extern unsigned long long g_prof_wait_why[5];
-        fprintf(stderr, "gx: GPU waits per frame: textures/targets %.2f, GX commands %.2f, set reuse %.2f + %.2f ms\n", g_prof_wait_why[0] / 1e6 / fr, g_prof_wait_why[1] / 1e6 / fr,
-                g_prof_wait_why[2] / 1e6 / fr, g_prof_wait_why[4] / 1e6 / fr);
-        memset(g_prof_wait_why, 0, sizeof g_prof_wait_why); }
-      g_prof_hash_ns = g_prof_wb_ns = g_prof_flush_ns = g_prof_draw_ns = g_prof_list_ns = g_prof_fence_ns = g_prof_tex_ns = 0; }
+      l_list = g_prof_list_ns; l_draw = g_prof_draw_ns; l_tex = g_prof_tex_ns; l_flush = g_prof_flush_ns; l_fence = g_prof_fence_ns; l_wb = g_prof_wb_ns; l_hash = g_prof_hash_ns;
+      { extern unsigned long long g_prof_wait_why[5]; static unsigned long long l[5];
+        fprintf(stderr, "gx: GPU waits per frame: textures/targets %.2f, GX commands %.2f, set reuse %.2f + %.2f ms\n", (g_prof_wait_why[0] - l[0]) / 1e6 / fr,
+                (g_prof_wait_why[1] - l[1]) / 1e6 / fr, (g_prof_wait_why[2] - l[2]) / 1e6 / fr, (g_prof_wait_why[4] - l[4]) / 1e6 / fr);
+        memcpy(l, g_prof_wait_why, sizeof l); } }
     { extern void k_stats(void); pthread_mutex_unlock(&G); k_stats(); pthread_mutex_lock(&G); }
     memset(gxs_ns, 0, sizeof gxs_ns); memset(gxs_n, 0, sizeof gxs_n); gxs_held = gxs_late = gxs_vb = 0;
     pthread_mutex_unlock(&G);
@@ -194,9 +222,11 @@ void gsp_stats(void) {
 static uint64_t gxs_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 
 static int vblank_held;   /* a VBlank held back below: delivered once the worker has caught up (under G) */
+static uint64_t vblank_held_at;
 static void deliver_vblank(void) {   /* under G */
     k_ev(0x21, 0, 0);
     vblank_held = 0;
+    if (vblank_held_at) { g_gsp_vblank_late_ns += gxs_now() - vblank_held_at; vblank_held_at = 0; }
     stereo_slider();
     if (shmem && shmem->addr) { take_fb_info(0); take_fb_info(1); }
     push_irq(GSP_IRQ_VBLANK_TOP); push_irq(GSP_IRQ_VBLANK_BOTTOM);
@@ -216,8 +246,12 @@ void gsp_vblank(void) {
         static int maxlag = -1; if (maxlag < 0) { const char *e = getenv("PWR_GX_MAXLAG"); maxlag = e ? atoi(e) : 1; }
         int lag = gx_busy;
         for (int q = 0; shmem && shmem->addr && q < nthreads; q++) lag += rd8(sh() + 0x801u + 0x200u * (uint32_t)q);
-        gxs_vb++;
-        if (maxlag > 0 && lag > maxlag) { GXT("vblank held (lag %d)\n", lag); vblank_held = 1; gxs_held++; pthread_mutex_unlock(&G); return; }
+        gxs_vb++; g_gsp_vblanks++;
+        if (maxlag > 0 && lag > maxlag) {
+            GXT("vblank held (lag %d)\n", lag); vblank_held = 1; gxs_held++; g_gsp_vblanks_held++;
+            if (!vblank_held_at) vblank_held_at = gxs_now();
+            pthread_mutex_unlock(&G); return;
+        }
     }
     GXT("vblank\n");
     deliver_vblank();
@@ -375,12 +409,14 @@ void gsp_gx_enqueue_hook(CPU *c) {   /* r0 -> pointer to the queue header, r1 = 
     for (int rounds = 0; rd8(q + 1) >= 15 && rounds < 20; rounds++) {   /* checked again once this thread runs again */
         extern void k_wait_outside_begin(const char *what), k_wait_outside_end(void);
         k_wait_outside_begin("waiting for room in the GX command queue (the GX thread behind)");   /* the game's other threads run meanwhile */
+        const uint64_t own0 = frame_thread_here() ? gxs_now() : 0;
         pthread_mutex_lock(&G);
         for (int tries = 0; rd8(q + 1) >= 15 && tries < 10; tries++) {
             if (!gx_busy) { gx_pending = 1; pthread_cond_signal(&gx_wake); }
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
             pthread_cond_timedwait(&gx_idle, &G, &ts);
         }
+        if (own0) g_gsp_frame_gx_ns += gxs_now() - own0;
         pthread_mutex_unlock(&G);
         k_wait_outside_end();
     }
@@ -467,7 +503,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
     k_ev(0x10, w[0] & 0xff, w[2]);
     int irq = -1, irq2 = -1;
     switch (w[0] & 0xff) {
-    case 0x00: pica_vk_sync_range(w[1], w[1] + w[3]); pica_vk_sync_range(w[2], w[2] + w[3]); memcpy(g_mem + w[2], g_mem + w[1], w[3]); pica_vk_scanout_invalidate(w[2], w[2] + w[3]); irq = GSP_IRQ_DMA; break;   /* RequestDma */
+    case 0x00: pica_vk_sync_range(w[1], w[1] + w[3]); pica_vk_sync_range(w[2], w[2] + w[3]); memcpy(g_mem + w[2], g_mem + w[1], w[3]); rt_mem_written(w[2], w[2] + w[3]); pica_vk_scanout_invalidate(w[2], w[2] + w[3]); irq = GSP_IRQ_DMA; break;   /* RequestDma */
     case 0x01: {                                                                                  /* ProcessCommandList */
         static int ll = -1; if (ll < 0) ll = getenv("PWR_PICA_LISTLOG") != NULL;
         uint64_t h0 = 0, h1 = 0;   /* PWR_PICA_LISTLOG: did the game write into the list while it ran? */
@@ -486,8 +522,13 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         if (w[1]) pica_vk_discard_range(w[1], w[3]);   /* render targets' bytes on their way there: overwritten anyway */
         if (w[4]) pica_vk_discard_range(w[4], w[6]);
         memory_fill(w[1], w[2], w[3], w[7] & 0xffff); memory_fill(w[4], w[5], w[6], w[7] >> 16);
-        if (w[1]) { pica_vk_filled(w[1], w[3]); pica_vk_scanout_invalidate(w[1], w[3]); }
-        if (w[4]) { pica_vk_filled(w[4], w[6]); pica_vk_scanout_invalidate(w[4], w[6]); }
+        if (w[1]) rt_mem_written(w[1], w[3]);   /* (before pica_vk_filled notes the targets' new bytes) */
+        if (w[4]) rt_mem_written(w[4], w[6]);
+        {   /* (memory_fill's widths: 16, 24 or 32 bits) */
+            static const uint32_t bytes[4] = { 2, 3, 4, 4 };
+            if (w[1]) { pica_vk_filled(w[1], w[3], w[2], bytes[(w[7] >> 8) & 3]); pica_vk_scanout_invalidate(w[1], w[3]); }
+            if (w[4]) { pica_vk_filled(w[4], w[6], w[5], bytes[(w[7] >> 24) & 3]); pica_vk_scanout_invalidate(w[4], w[6]); }
+        }
         if (w[1]) irq = GSP_IRQ_PSC0;
         if (w[4]) irq2 = GSP_IRQ_PSC1;
         break;
@@ -502,6 +543,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         if (!gpu_scan) {
             pica_vk_sync_range(w[1], in_end); pica_vk_sync_range(w[2], out_end);
             display_transfer(w[1], w[2], w[3], w[4], w[5]);
+            rt_mem_written(w[2], out_end);
         }
         irq = GSP_IRQ_PPF;
         break;
@@ -526,9 +568,12 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
             uint32_t iw = (w[4] & 0xffff) * 16, ig = (w[4] >> 16) * 16, ispan = iw ? w[3] + (w[3] / iw + 1) * ig : w[3];
             pica_vk_sync_range(w[1], w[1] + ispan);
             texture_copy(w[1], w[2], w[3], w[4], w[5]);
+            { uint32_t ow = (w[5] & 0xffff) * 16, og = (w[5] >> 16) * 16; rt_mem_written(w[2], w[2] + (ow ? w[3] + (w[3] / ow + 1) * og : w[3])); }
         }
         irq = GSP_IRQ_PPF; break;
-    case 0x05: break;                                                                             /* FlushCacheRegions */
+    case 0x05:                                                                                    /* FlushCacheRegions */
+        for (int i = 1; i < 7; i += 2) if (w[i] && w[i + 1]) rt_mem_written(w[i], w[i] + w[i + 1]);   /* the game's writes there reach the GPU */
+        break;
     default: fprintf(stderr, "gsp: unknown GX command %02x\n", w[0] & 0xff);
     }
     {   /* PWR_GXDUMP=<game frame>: VRAM after every GX command of that frame, to gxdump_<n>_<command>.bin (6 MiB each) */
@@ -606,6 +651,7 @@ static void gx_inline(void) {
     gx_busy = 1;
     uint32_t w[8];
     int qs[2];
+    const uint64_t own0 = frame_thread_here() ? gxs_now() : 0;
     while (pop_gx(w, qs)) {
         uint64_t t0 = gxs_now();
         uint8_t *snap = (w[0] & 0xff) == 0x01 ? take_snapshot(qs[0], qs[1], w[1], w[2]) : NULL;
@@ -616,6 +662,7 @@ static void gx_inline(void) {
     }
     gx_busy = 0; pthread_cond_broadcast(&gx_idle);
     gxl_end = gxs_now();
+    if (own0) g_gsp_frame_gx_ns += gxl_end - own0;
 }
 
 void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
@@ -638,6 +685,7 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
     case 0x18: case 0x19: case 0x1A: case 0x1E: case 0x1F:
         /* WriteHWRegs, WriteHWRegsWithMask, ReadHWRegs (zeros), Flush/InvalidateDataCache, SetLcdForceBlack,
            SetAxiConfigQoSMode, AcquireRight, ReleaseRight, ImportDisplayCaptureInfo, Save/RestoreVramSysArea, ... */
+        if (id == 0x08) rt_mem_written(cmd[1], cmd[1] + cmd[2]);   /* FlushDataCache: the game's writes there reach the GPU */
         if (id == 0x08) { static int ll = -1; if (ll < 0) ll = getenv("PWR_PICA_LISTLOG") != NULL;
                           if (ll) fprintf(stderr, "gsp: FlushDataCache %08x size %x\n", cmd[1], cmd[2]); }
         if (id == 0x04) {   /* ReadHWRegs(offset, size) -> static buffer */
@@ -685,18 +733,34 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
             if (!here) { gx_pending = 1; pthread_cond_signal(&gx_wake); }
             else gxl_trig = 0;
             if (sync_max && nq && big <= sync_max) {
-                irq_hold = 1;
+                /* (#37) A wait longer than 0.1 ms lets the game's other threads run (k_wait_outside_begin), as they do on a 3DS
+                   while its GPU works: the GSP interrupt thread waited here with the run token, ~2 times a frame for about
+                   0.2 ms each on a PC and several times that on a phone, and the game's frame thread stood still. Another
+                   thread can then wait here too: the interrupts stay held until the last wait is over (irq_hold counts).
+                   PWR_GX_WAIT_HOLDS=1: the token kept, as before. */
+                static int holds = -1; if (holds < 0) holds = getenv("PWR_GX_WAIT_HOLDS") != NULL;
+                irq_hold++;
                 if (here) gx_inline();
+                int outside = 0;
+                const uint64_t own0 = !here && frame_thread_here() ? gxs_now() : 0;
                 for (int tries = 0; !here && tries < 400; tries++) {   /* at most ~2 s */
                     int lag = gx_busy || gx_pending;
                     for (int q = 0; q < nthreads; q++) lag += rd8(sh() + 0x801u + 0x200u * (uint32_t)q);
                     if (!lag) break;
-                    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 5000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+                    if (tries == 1 && !holds && k_current_index() >= 0) {   /* (without G, as for room in the queue: taking the token back can wait, and its holder may need G) */
+                        outside = 1;
+                        pthread_mutex_unlock(&G); k_wait_outside_begin("waiting for the GX thread to finish small command lists"); pthread_mutex_lock(&G);
+                        continue;
+                    }
+                    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += tries ? 5000000 : 100000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
                     pthread_cond_timedwait(&gx_idle, &G, &ts);
                 }
-                irq_hold = 0;
-                for (int i = 0; i < nheld; i++) push_irq_now(held[i]);
-                nheld = 0;
+                if (own0) g_gsp_frame_gx_ns += gxs_now() - own0;
+                if (--irq_hold == 0) {
+                    for (int i = 0; i < nheld; i++) push_irq_now(held[i]);
+                    nheld = 0;
+                }
+                if (outside) { pthread_mutex_unlock(&G); k_wait_outside_end(); pthread_mutex_lock(&G); }
             }
         }
         cmd[0] = HDR(0xC, 1, 0); cmd[1] = RES_OK; break;
