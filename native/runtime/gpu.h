@@ -69,7 +69,8 @@ void k_background_thread(void);          /* kernel.c: the calling thread below t
 void k_game_thread(void);                /* kernel.c: the calling thread is one of the game's (a Mac: user-interactive) */
 void msr_overlay_start(int fullscreen, int resolution, int vsync, int volume, int aniso, int fsr,
                        int power_saving);   /* msr/overlay_host.cpp */   /* before video_init: above 60, frames are presented without waiting for the display (mailbox) */
-int  video_frame(void);                                        /* present current screens; 0 when the window closed */
+int  video_frame(void);                                        /* present current screens; 0 when the window closed, or its */
+const char *video_end_reason(void);                            /* ...picture could not be shown again: why (else NULL) */
 int  video_stereo(void);                                       /* stereoscopic 3D shown now (both eyes): its mode, else 0 */
 void video_shutdown(void);
 #ifdef MSR_DRM_LEASE

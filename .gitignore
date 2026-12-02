@@ -3,6 +3,12 @@
 # the play and test folders: the dump's path, the library recompiled from it, saves, packs, caches, logs
 /run/
 /test*/
+/user/
+# the game: players supply their own (dumps and images, wherever they are put)
+*.3ds
+*.cci
+*.cia
+*.cxi
 __pycache__/
 *.pyc
 # debugging output (PWR_VK_DUMPTEX, PWR_SEQ, PWR_GXDUMP, PWR_EVTRACE)

@@ -3427,7 +3427,7 @@ int Launcher() {
         ApplyInstalled();   // a GPU driver MsrActivity unpacked
 #endif
         Publish();
-        if (!video_frame()) break;   // the window was closed
+        if (!video_frame()) break;   // the window was closed (or its picture lost for good: video_end_reason, in the log)
         std::this_thread::sleep_for(std::chrono::milliseconds(4));   // the presentation paces it; without V-Sync too
     }
     CancelBuild();

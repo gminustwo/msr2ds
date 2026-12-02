@@ -1069,10 +1069,13 @@ int main(int argc, char **argv) {
         }
     }
     stage_set(STAGE_MAIN, "closing the game");
+    /* the window open, its picture not to be shown again (video_frame): that, not "the window was closed" (#99) */
+    const char *lost = !*done && g_exit < 0 ? video_end_reason() : NULL;
+    char lost_how[448]; if (lost) snprintf(lost_how, sizeof lost_how, "the picture could not be shown any more: %s", lost);
     fprintf(stderr, "native: %s\n", *done ? "guest main returned" : g_exit == MSR_EXIT_RESTART ? "restart"
-                                    : g_exit == MSR_EXIT_LAUNCHER ? "quit to the launcher" : "window closed");
+                                    : g_exit == MSR_EXIT_LAUNCHER ? "quit to the launcher" : lost ? "the picture lost" : "window closed");
     const char *how = *done ? "the game's main returned" : g_exit == MSR_EXIT_RESTART ? "Restart: the game starts again"
-                      : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : "the window was closed";
+                      : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : lost ? lost_how : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
     video_shutdown();
     msr_discord_stop();   /* the Discord presence cleared */
