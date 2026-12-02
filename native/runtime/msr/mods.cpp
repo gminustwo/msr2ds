@@ -260,6 +260,10 @@ void Init(const std::string& user_folder, const std::string& settings_file, cons
     exe = exe_folder;
 }
 
+std::string UserFolder() {
+    return user;
+}
+
 std::string GameModFolder() {
     const std::string path = user + "mods/game/";
     std::error_code e;
@@ -295,7 +299,10 @@ std::string Describe(const GameMod& mod) {
     const fs::path folder = P(mod.path);
     const auto has = [&](const char* file) { return Exists(folder / file) || Exists(folder / "exefs" / file); };
     std::vector<std::string> parts;
-    if (const int files = CountFiles(folder / "romfs"); files > 0) parts.push_back(Count(files, "file", "files"));
+    // (music tracks: .ogg, .wav, .mp3 or .flac in place of the game's .bcwav, layered_fs.cpp ConvertMusic)
+    const int tracks = CountFiles(folder / "romfs", {".ogg", ".wav", ".mp3", ".flac"});
+    if (const int files = CountFiles(folder / "romfs") - tracks; files > 0) parts.push_back(Count(files, "file", "files"));
+    if (tracks > 0) parts.push_back(Count(tracks, "music track", "music tracks"));
     if (const int patches = CountFiles(folder / "romfs_ext", {".ips", ".bps"}); patches > 0)
         parts.push_back(Count(patches, "file patch", "file patches"));
     if (const int stubs = CountFiles(folder / "romfs_ext", {".stub"}); stubs > 0)

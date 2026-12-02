@@ -17,9 +17,11 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <thread>
 #include "dump.h"
 #include "msr.h"
 #include "mods.h"
+#include "music.h"
 #include "patch.h"
 
 namespace fs = std::filesystem;
@@ -153,7 +155,9 @@ private:
     u32 LoadFile(Directory& parent, u32 offset);
     void LoadRelocations(const std::string& romfs);
     void LoadExtRelocations(const std::string& romfs_ext);
+    void ConvertMusic();
     std::vector<u8> ReadCurrent(const File& file);
+    std::vector<u8> ReadHead(const File& file, std::size_t length);
     void PrepareDirectory(Directory& current);
     void PrepareFile(File& current);
     void Prepare(Directory& current);
@@ -167,6 +171,7 @@ private:
     Directory root;
     std::unordered_map<std::string, File*> file_path_map;
     std::unordered_map<std::string, Directory*> directory_path_map;
+    std::map<std::string, std::string> music;   // the game's track (its path) -> the player's track that replaces it (ConvertMusic)
 
     std::map<u64, File*> data_offset_map;
     std::vector<u8> metadata;
@@ -262,6 +267,13 @@ void LayeredFS::LoadRelocations(const std::string& romfs) {
             continue;
         }
         const std::string path = "/" + rel;
+        if (MsrMusic::IsTrack(name)) {   // a track of the player's in place of the game's of that name (music.h)
+            const std::string target = path.substr(0, path.rfind('.')) + ".bcwav";
+            if (file_path_map.count(target)) music[target] = S(it->path());
+            else std::fprintf(stderr, "msr: music: %s: the game has no %s to play it in place of\n", rel.c_str(), target.c_str());
+            continue;
+        }
+        music.erase(path);   // (a mod above's own file of that name wins over a track below it)
         if (!file_path_map.count(path)) {
             auto file = std::make_unique<File>();
             file->name = name;
@@ -490,8 +502,104 @@ bool LayeredFS::Build(const std::string& dump, u64 offset, u64 size, const std::
         LoadRelocations(*mod + "romfs/");
         LoadExtRelocations(*mod + "romfs_ext/");
     }
+    ConvertMusic();
     RebuildMetadata();
     return true;
+}
+
+// The first bytes of a file as the game will read it
+std::vector<u8> LayeredFS::ReadHead(const File& file, std::size_t length) {
+    if (file.type == 2) return std::vector<u8>(file.patched.begin(), file.patched.begin() + std::min(length, file.patched.size()));
+    std::vector<u8> head(std::min<u64>(length, file.size));
+    if (file.type == 1) {
+        std::FILE* f = OpenRead(file.replace_path);
+        if (!f || std::fread(head.data(), 1, head.size(), f) != head.size()) head.clear();
+        if (f) std::fclose(f);
+    } else if (!ReadBase(file.original_offset, head.size(), head.data())) {
+        head.clear();
+    }
+    return head;
+}
+
+// The players' tracks (music.h), each made once into the game's format and kept in user/msr/music-cache (by the track's
+// path, size and time, the game's track's loop and the converter's version), in parallel: a start with a whole
+// soundtrack takes a few seconds the first time. The game's track then reads from it; one that cannot be made leaves the
+// game's track playing. The cache's files no mod uses now are deleted.
+void LayeredFS::ConvertMusic() {
+    if (music.empty()) return;
+    const std::string cache = NativeMods::UserFolder() + "msr/music-cache/";
+    std::error_code e;
+    fs::create_directories(P(cache), e);
+    struct Job {
+        File* file;
+        std::string source, out;
+        bool loops = true, cached = false;
+        MsrMusic::Result result;
+        double seconds = 0;
+    };
+    std::vector<Job> jobs;
+    for (const auto& [target, source] : music) {
+        const auto found = file_path_map.find(target);
+        if (found == file_path_map.end()) continue;   // (a mod above removed it: romfs_ext/*.stub)
+        Job j;
+        j.file = found->second;
+        j.source = source;
+        const std::vector<u8> head = ReadHead(*j.file, 0x60);   // the game's track: its INFO block's loop flag
+        if (head.size() >= 0x60 && std::memcmp(head.data(), "CWAV", 4) == 0) {
+            const u32 info = static_cast<u32>(head[0x18] | head[0x19] << 8 | head[0x1A] << 16 | head[0x1B] << 24);
+            if (info + 10 <= head.size()) j.loops = head[info + 9] != 0;
+        }
+        std::error_code e2;
+        const auto size = fs::file_size(P(source), e2);
+        const long long time = static_cast<long long>(fs::last_write_time(P(source), e2).time_since_epoch().count());   // (libc++: 128 bits)
+        const std::string id = source + "|" + std::to_string(size) + "|" + std::to_string(time) + "|" + (j.loops ? "1" : "0") + "|" +
+                               std::to_string(MsrMusic::ConverterVersion);
+        u64 hash = 1469598103934665603ull;
+        for (const char c : id) hash = (hash ^ static_cast<u8>(c)) * 1099511628211ull;
+        char name[24];
+        std::snprintf(name, sizeof name, "%016llx", static_cast<unsigned long long>(hash));
+        j.out = cache + name + ".bcwav";
+        jobs.push_back(std::move(j));
+    }
+    std::atomic<std::size_t> next{0};
+    const auto work = [&] {
+        for (std::size_t i; (i = next++) < jobs.size();) {
+            Job& j = jobs[i];
+            std::error_code e3;
+            if (fs::file_size(P(j.out), e3) > 0 && !e3) { j.cached = j.result.ok = true; continue; }
+            const auto t0 = std::chrono::steady_clock::now();
+            j.result = MsrMusic::Convert(j.source, j.loops, j.out);
+            j.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        }
+    };
+    const unsigned threads = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(jobs.size())));
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(work);
+    work();
+    for (auto& t : pool) t.join();
+    std::vector<std::string> used;
+    for (Job& j : jobs) {
+        const std::string track = S(P(j.source).filename()), target = j.file->name;
+        if (!j.result.ok) {
+            std::fprintf(stderr, "msr: music: %s %s: the game's %s plays\n", track.c_str(), j.result.note.c_str(), target.c_str());
+            continue;
+        }
+        std::error_code e4;
+        j.file->type = 1;
+        j.file->replace_path = j.out;
+        j.file->patched.clear();
+        j.file->size = fs::file_size(P(j.out), e4);
+        used.push_back(S(P(j.out).filename()));
+        if (j.cached) std::fprintf(stderr, "msr: music: %s in place of %s (made before)\n", track.c_str(), target.c_str());
+        else std::fprintf(stderr, "msr: music: %s in place of %s: %s, made in %.1f s\n", track.c_str(), target.c_str(), j.result.note.c_str(), j.seconds);
+    }
+    for (fs::directory_iterator it(P(cache), e), end; !e && it != end; it.increment(e)) {
+        const std::string name = S(it->path().filename());
+        if (std::find(used.begin(), used.end(), name) == used.end()) {
+            std::error_code e5;
+            fs::remove(it->path(), e5);
+        }
+    }
 }
 
 std::size_t LayeredFS::Read(u64 offset, std::size_t length, u8* out) {

@@ -60,7 +60,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Bloom toggle
 - Camera zoom (try this out. It's fun)
 - Nintendo controller layout is off by default. A is accept, B is back in menus but A is jump in gameplay. This is configurable
-- Mod support
+- Mod support, music mods included: drop in your own .ogg, .wav, .mp3 or .flac tracks
 - Steamdeck preset mode to get 60fps performance
 - Skip the launcher (off by default): straight into the game, with Quit to the launcher in the game's menu
 - Dual-screen handhelds such as the AYN Thor: the bottom screen on the second display (off by default; Android, and Linux in gamescope)
@@ -575,6 +575,33 @@ off until you turn it on.
 
 A **Randovania** seed for Samus Returns is a game mod: put the folder Randovania
 exports in `mods/game`. Randovania's tracker can't connect to the game.
+
+### Music mods
+
+A game mod can replace the game's music with your own tracks, as `.ogg`, `.wav`,
+`.mp3` or `.flac` files. Name each one after the game's track it replaces and put
+it where the game has that track, under the mod's `romfs/`:
+
+```
+mods/game/My Soundtrack/romfs/sounds/streams/music/
+├── m_title99.ogg         the title screen
+├── m_select99.ogg        the file select
+└── ...                   the game's other tracks there, by their names
+```
+
+The game's own tracks are `.bcwav` files in `sounds/streams/music` (and
+`sounds/streams/maps`) of its RomFS: a track named like one of them plays in its
+place, whatever its own format. When the game starts, msr-native converts each
+new track once to the game's format (a few seconds for a whole soundtrack the
+first time) and keeps the result in `user/msr/music-cache`; the log says what it
+made of each track (`msr: music:` lines).
+
+Loops: a track with `LOOPSTART` and `LOOPLENGTH` (or `LOOPEND`) tags in samples,
+as many games' music mods have them (`.ogg`, `.flac`), or a `.wav` with a
+sampler (`smpl`) loop, loops there. Any other track loops from its start where
+the game's track loops, and plays once where the game's track plays once (the
+ending's music, the jingles). Mono tracks play in both speakers; tracks above
+48 kHz are brought down to 48 kHz.
 
 ## Reporting a problem
 
