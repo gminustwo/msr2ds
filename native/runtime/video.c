@@ -2304,7 +2304,16 @@ int video_frame(void) {
 
     /* window resized or swapchain lost: rebuild before drawing */
     static int last_dw = -1, last_dh = -1; int dw, dh; drawable_size(&dw, &dh);
-    if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) { if (!use_gl && recreate_swapchain()) return 0; if (opt_res_match) match_resolution(dw, dh); }
+    /* Android, back in the foreground: the window comes back resized for a moment (1920x970 with the system bars, then
+       1920x1080 on the AYN Thor), and its old surface is gone. A swapchain made again on it failed (surface lost) and
+       the game ended as if its window had closed: its new surface first, then the swapchain on it */
+    if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) {
+        if (!use_gl) {
+            if (surface_reset) { surface_reset = 0; if (recreate_surface()) return 0; }
+            else if (recreate_swapchain()) return 0;
+        }
+        if (opt_res_match) match_resolution(dw, dh);
+    }
     last_dw = dw; last_dh = dh;
     stage_set(STAGE_MAIN, "the settings overlay's actions");
     msr_overlay_frame();   /* the settings overlay's actions: before an image is acquired, as V-Sync rebuilds the swapchain */
