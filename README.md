@@ -21,7 +21,7 @@
 
 
 *Metroid: Samus Returns* as a native, single-screen PC game. This is a full PC Port. It is no longer built on emulation.
-You need your own decrypted dump of the game (USA or Europe): none is included,
+You need your own decrypted dump of the game (USA, Europe or Japan): none is included,
 and nothing from the game is in this repository. Windows, macOS, Linux (x86-64
 and ARM64) and Android downloads are on the
 [releases page](https://github.com/gminustwo/msr2ds/releases).
@@ -96,12 +96,14 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 
 **You need**
 
-- A decrypted dump of *Metroid: Samus Returns*, the USA or European release:
-  `.3ds`, `.cci` or `.cxi`, or one compressed by Azahar (`.zcci`, `.zcxi`). A dump
-  decrypted by a tool that left its header's encryption flag set is fine too.
-  Encrypted dumps are refused, and so is the Japanese release for now. The
-  European release has all six of its languages (English, French, German,
-  Spanish, Italian, Dutch) under Settings, Language.
+- A decrypted dump of *Metroid: Samus Returns*, the USA, European or Japanese
+  release: `.3ds`, `.cci` or `.cxi`, or one compressed by Azahar (`.zcci`,
+  `.zcxi`). A dump decrypted by a tool that left its header's encryption flag set
+  is fine too. Encrypted dumps are refused. The European release has all six of
+  its languages (English, French, German, Spanish, Italian, Dutch) under
+  Settings, Language; the Japanese release plays in Japanese. Saves work with
+  every release; the native code is built for the release you choose (changing
+  the game file asks for a rebuild).
 - A graphics card with Vulkan 1.3. On a Mac: Apple Silicon (M1 or newer) and
   macOS 13 or newer.
 - About 1 GB of free space, and an internet connection for the first build (it
@@ -547,7 +549,7 @@ in the list wins.
 Turn on **Dump game textures** on the Textures tab, then play through the places
 whose textures you want: each texture the game draws with is saved once, as a
 PNG named the way Azahar names it, in `dump/textures/00040000001BB200/` in the
-user folder (`00040000001BFB00/` for the European release) (**Open the dumped textures folder** while it's on). The tab counts
+user folder (`00040000001BFB00/` for the European release, `00040000001BFC00/` for the Japanese one) (**Open the dumped textures folder** while it's on). The tab counts
 them as they come. It stays on until you turn it off, also after a restart.
 
 Edit the ones you want, and put them with the dump's `pack.json` in a new folder

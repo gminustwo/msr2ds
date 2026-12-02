@@ -9,6 +9,7 @@ tools/msr/recomp/emit_thumb.py
 tools/msr/recomp/extra_entries.txt
 tools/msr/recomp/generate.py
 tools/msr/recomp/patchable.txt
+tools/msr/recomp/release_map_japan.inc
 tools/msr/recomp/ticks.cpp
 src/common/common_types.h
 src/common/string_literal.h

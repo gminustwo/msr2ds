@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include "common/common_types.h"
+#include "release.h"   // (native/runtime: the game's addresses in the running release)
 
 namespace MSR::Cheats {
 
@@ -59,9 +60,10 @@ constexpr int DamageChoice(const std::array<int, N>& choices, int percent) {
 /// that call at RandomizerHook (video_core/gpu.cpp).
 inline std::atomic<bool> randomizer{false};
 /// A read of the Fusion flag in Samus's model registration, a bl to its own code in the randomizer.
-inline constexpr u32 RandomizerHook = 0x404080;
+inline constexpr GameAddr RandomizerHook{0x404080};
 
-/// The instructions rewritten in the game (USA) while a flag is on; the originals come back when
+/// The instructions rewritten in the game while a flag is on (the North American game's addresses
+/// and words; the running release's through Rel and msr_word, release.h); the originals come back when
 /// it is off. The recompiled code checks these words and hands them to the JIT when they differ
 /// (tools/msr/recomp/patchable.txt).
 struct Patch {
@@ -135,14 +137,14 @@ inline constexpr std::array<Patch, 27> Patches{{
 // handle's entity at +8). It is a hash table: buckets at +0x40, its size at +0x44, their
 // number at +0x48; a node holds the key's hash, the value's address (a float) at +4 and the
 // next node at +0x10 (0x1AAC10). A key is a global pointing at a name whose hash is at +0x10.
-inline constexpr u32 GamePointer = 0x76F314;
+inline constexpr GameAddr GamePointer{0x76F314};
 inline constexpr std::array<u32, 3> PlayerHandles = {0xFC, 0xF0, 0xF4};
 inline constexpr u32 EntityInventoryOffset = 0x18C;
 
 struct Refill {
     Flag flag;
-    u32 current; ///< Key global of the item kept full
-    u32 maximum; ///< Key global of its maximum
+    GameAddr current; ///< Key global of the item kept full
+    GameAddr maximum; ///< Key global of its maximum
 };
 
 inline constexpr std::array<Refill, 3> Refills = {{
@@ -156,12 +158,12 @@ inline constexpr std::array<Refill, 3> Refills = {{
 /// (object in r0, value in s0) the game's reflection uses for the current value.
 struct LockedValue {
     Flag flag;
-    u32 vtable;
+    GameAddr vtable;
     u32 size;
     u32 maximum;
     u32 current;
     u32 lock;
-    u32 setter;
+    GameAddr setter;
 };
 
 inline constexpr std::array<LockedValue, 2> LockedValues = {{

@@ -16,6 +16,8 @@
 
 #include "common/common_types.h"
 #include "msr/suit_swap_stub.h"
+#include "release.h"   // (native/runtime: the game's addresses in the running release; the Japanese game's stub sits
+                       // 0x1000 later, after its longer code, and holds its own addresses: native cheats.cpp Stub)
 
 namespace MSR::SuitSwap {
 
@@ -23,18 +25,18 @@ namespace MSR::SuitSwap {
 /// read-only data (0x6C5000), past the loader Randovania's randomizer (open-samus-returns-rando)
 /// adds at the end of the code (0x6C4850-0x6C49E8). tools/msr/suit_swap/assemble.py links the
 /// stub at this address; it is written only over zeros or itself.
-inline constexpr u32 StubAddress = 0x6C4A00;
-inline constexpr u32 Mailbox = 0x6C4F00;
+inline constexpr GameAddr StubAddress{0x6C4A00};
+inline constexpr GameAddr Mailbox{0x6C4F00};
 
 /// The frame limiter's first instruction (push {r4, r5, r6, lr}), once per frame on the game
 /// thread; replaced by a branch to the stub, which replays it. Listed in patchable.txt.
-inline constexpr u32 Hook = 0x156450;
+inline constexpr GameAddr Hook{0x156450};
 inline constexpr u32 HookOriginal = 0xE92D4070;
-inline constexpr u32 HookBranch = 0xEA000000u | (((StubAddress - Hook - 8) >> 2) & 0xFFFFFFu);
+inline u32 HookBranch() { return 0xEA000000u | (((u32{StubAddress} - u32{Hook} - 8) >> 2) & 0xFFFFFFu); }
 
 /// The game object: the save's Fusion Mode and the developers' ToggleForceFusionMode flag, both
 /// read with the Fusion suit setting (msr/cheats.h) to pick the models.
-inline constexpr u32 GamePointer = 0x76F314;
+inline constexpr GameAddr GamePointer{0x76F314};
 inline constexpr u32 FusionModeOffset = 0x1859;
 inline constexpr u32 ForceFusionOffset = 0x185A;
 
@@ -42,7 +44,7 @@ inline constexpr u32 ForceFusionOffset = 0x185A;
 /// the game object's handle +0xF0 for Samus, +0xF4 for the morph ball), its models (32-byte
 /// entries, the file's id at +0x14, pointing at its name, the resource at +0x1C), their count and
 /// capacity.
-inline constexpr u32 ComponentVtable = 0x6DC880;
+inline constexpr GameAddr ComponentVtable{0x6DC880};
 inline constexpr u32 ComponentEntityOffset = 0x08;
 inline constexpr std::array<u32, 2> PlayerHandles = {0xF0, 0xF4};
 inline constexpr u32 EntryResourceOffset = 0x1C;

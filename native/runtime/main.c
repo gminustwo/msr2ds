@@ -25,6 +25,7 @@
 #include "gpu.h"
 #include "runtime.h"
 #include "dump.h"
+#include "release.h"
 #include "input.h"
 #include "log.h"
 #include "msr/msr.h"
@@ -235,13 +236,14 @@ static int set_frame_rate(int fps) {
     if (!limit_patched && !steps_patched && !applied) return 30;
     if (!applied) {
         for (size_t i = 0; i < sizeof patches / sizeof *patches; i++)
-            if (rd32(patches[i].addr) != patches[i].original) {
+            if (!msr_addr(patches[i].addr) || rd32(msr_addr(patches[i].addr)) != patches[i].original) {
                 fprintf(stderr, "native: the frame-rate patch does not fit this program (%08x): staying at 30 FPS\n", patches[i].addr);
                 return 30;
             }
         applied = 1;
     }
-    for (size_t i = 0; i < sizeof patches / sizeof *patches; i++) wr32(patches[i].addr, patches[i].on ? patches[i].replacement : patches[i].original);
+    for (size_t i = 0; i < sizeof patches / sizeof *patches; i++)   /* (the release's addresses: release.h) */
+        wr32(msr_addr(patches[i].addr), patches[i].on ? patches[i].replacement : patches[i].original);
     fprintf(stderr, "native: %d FPS (frame limit %u ms%s)\n", fps > 30 ? fps : 30, limit, power_saving ? ", power-saving waits" : "");
     return fps > 30 ? fps : 30;
 }
@@ -820,6 +822,12 @@ int main(int argc, char **argv) {
                  game_path[strcspn(game_path, "\r\n")] = 0; if (game_path[0]) dump = game_path; }
     }
     if (!dump) { fprintf(stderr, "native: no dump (--dump <path>)\n"); return 2; }
+    {   /* the release (USA, Europe, Japan: dump.h) from the start: the game mods' folders and the native code's entry list
+           follow it, and both come before the game is loaded (load_dump says the same again) */
+        DumpFile *d = dump_open(dump); uint8_t h[0x200]; uint64_t at; int plain;
+        if (d && !dump_ncch(d, h, &at, &plain) && dump_release_of(le64(h + 0x118)) >= 0) g_release = dump_release_of(le64(h + 0x118));
+        dump_close(d);
+    }
     if (!module) {
 #ifdef _WIN32
         snprintf(module_path, sizeof module_path, "user/msr/recomp/msr_aot.dll");
@@ -852,10 +860,12 @@ int main(int argc, char **argv) {
         if (base) SDL_free(base);
         msr_mods_boot(packs_given);
     }
-    {   /* code the module lacks goes beside the settings, where the launcher's next build of the native code reads it */
+    {   /* code the module lacks goes beside the settings, where the launcher's next build of the native code reads it; the
+           Japanese game's addresses are its own, so its list too (the European game's are the North American game's) */
         static char entries[4096]; const char *slash = strrchr(settings, '/'), *bslash = strrchr(settings, '\\');
         if (bslash && (!slash || bslash > slash)) slash = bslash;
-        snprintf(entries, sizeof entries, "%.*srecomp-jit-entries-core-native.txt", slash ? (int)(slash - settings + 1) : 0, settings);
+        snprintf(entries, sizeof entries, "%.*srecomp-jit-entries-%s-native.txt", slash ? (int)(slash - settings + 1) : 0, settings,
+                 g_release == MSR_JAPAN ? "japan" : "core");
         rt_set_entries_file(entries);
     }
     if (!fps) fps = msr_settings_frame_rate();
@@ -864,7 +874,7 @@ int main(int argc, char **argv) {
     if (load_dump(dump)) return 1;
     fps = g_fps = set_frame_rate(fps);
     video_set_fps(fps);
-    { extern uint32_t g_k_limiter_lr; g_k_limiter_lr = 0x156498; }   /* the frame limiter's svcSleepThread returns there (the load line) */
+    { extern uint32_t g_k_limiter_lr; g_k_limiter_lr = msr_addr(0x156498); }   /* the frame limiter's svcSleepThread returns there (the load line) */
     msr_apply_patches();
     if (!exists(module)) { fprintf(stderr, "native: no recompiled code at %s: build it in the launcher (Native code)\n", module); return 1; }
 #ifdef __ANDROID__

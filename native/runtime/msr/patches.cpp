@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "dump.h"
 #include "msr.h"
 #include "msr/cheats.h"
 
@@ -24,16 +25,17 @@ extern "C" void msr_apply_patches(void) {
     }
     const u32 enabled = C::enabled.load() & (C::randomizer.load() ? ~static_cast<u32>(C::FusionSuit) : ~0u);
     u32 bad = 0;
-    for (const auto& p : C::Patches) {
-        if ((enabled & p.flag) && rd32(p.address) != p.original) {
-            std::fprintf(stderr, "msr: patch at %08x does not fit this program (%08x)\n", p.address, rd32(p.address));
+    for (const auto& p : C::Patches) {   // (the North American game's addresses and words, the release's: release.h)
+        const u32 at = Rel(p.address);
+        if ((enabled & p.flag) && (!at || rd32(at) != msr_word(p.address, p.original))) {
+            std::fprintf(stderr, "msr: patch at %08x does not fit this program (%08x)\n", p.address, at ? rd32(at) : 0u);
             bad |= p.flag;
         }
     }
     u32 written = 0;
     for (const auto& p : C::Patches) {
         if ((enabled & p.flag) && !(bad & p.flag)) {
-            wr32(p.address, p.replacement);
+            wr32(Rel(p.address), msr_word(p.address, p.replacement));
             written++;
         }
     }
@@ -58,12 +60,12 @@ namespace {
 //   game in ... mode?": the text they copy (0x1913C0, from their returns) becomes the used slot's "Start a new game?".
 // - Yes then starts the game as a new file's Play does: the list's Yes handlers store the difficulty in the summary
 //   (+0x7C) and clear +0xF9C, which Play sets, and call the title music's fade (0x4C1570) without Play's last argument.
-constexpr u32 StateChange = 0x4E40A0, TextCopy = 0x1913C0, MusicFade = 0x4C1570;
+constexpr GameAddr StateChange{0x4E40A0}, TextCopy{0x1913C0}, MusicFade{0x4C1570};
 constexpr u32 MenuState = 0x138, MenuSlot = 0xF50, SlotSummary = 0x154, SummaryHasGame = 0x54, MenuNewFile = 0xF9C;
 constexpr u32 Files = 0xD, NewFilePanel = 0xE, SlotMenu = 0x12, NewGameQuestion = 0x28, DifficultyList = 0x2A;
-constexpr u32 StartNewGameText = 0x707AD4;                                // "Start a new game?" (0x28's text global)
-constexpr std::array<u32, 3> QuestionTextReturns{0x4DF380, 0x4DDDF0, 0x4DF2DC};   // Normal (from the list), Hard, Fusion
-constexpr std::array<u32, 3> YesFadeReturns{0x4E36FC, 0x4E3554, 0x4E3898};        // the same three's Yes handlers
+constexpr GameAddr StartNewGameText{0x707AD4};                            // "Start a new game?" (0x28's text global)
+constexpr std::array<GameAddr, 3> QuestionTextReturns{{{0x4DF380}, {0x4DDDF0}, {0x4DF2DC}}};   // Normal (from the list), Hard, Fusion
+constexpr std::array<GameAddr, 3> YesFadeReturns{{{0x4E36FC}, {0x4E3554}, {0x4E3898}}};        // the same three's Yes handlers
 
 bool Mapped(u32 address) { return address >= 0x00100000u && k_region_state(address) != 0; }
 
@@ -76,8 +78,8 @@ bool EmptySlot(u32 menu) {
     return Mapped(summary + SummaryHasGame) && rd8(summary + SummaryHasGame) == 0;
 }
 
-bool Returns(const std::array<u32, 3>& returns, u32 lr) {
-    return std::find(returns.begin(), returns.end(), lr) != returns.end();
+bool Returns(const std::array<GameAddr, 3>& returns, u32 lr) {
+    return std::any_of(returns.begin(), returns.end(), [lr](u32 r) { return r == lr; });
 }
 
 void StateChangeHook(CPU* c) {
@@ -102,17 +104,19 @@ void MusicFadeHook(CPU* c) {
 }
 
 // A bl to `fn` just before each return address: this game's code.
-bool CallsFrom(u32 fn, const u32* returns, std::size_t count) {
+bool CallsFrom(u32 fn, const GameAddr* returns, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
-        const u32 bl = rd32(returns[i] - 4);
-        const u32 target = returns[i] + 4 + (static_cast<u32>(static_cast<int32_t>(bl << 8) >> 6));
+        const u32 at = returns[i];
+        if (!at || !fn) return false;
+        const u32 bl = rd32(at - 4);
+        const u32 target = at + 4 + (static_cast<u32>(static_cast<int32_t>(bl << 8) >> 6));
         if ((bl & 0xFF000000u) != 0xEB000000u || target != fn) return false;
     }
     return true;
 }
 
 void HookNewFileDifficulty() {
-    static constexpr u32 StateChangeCalls[] = {0x4E3470, 0x4DD4D4};   // the Yes handler's to the list, the list's Back
+    static constexpr GameAddr StateChangeCalls[] = {{0x4E3470}, {0x4DD4D4}};   // the Yes handler's to the list, the list's Back
     if (!CallsFrom(StateChange, StateChangeCalls, 2) || !CallsFrom(TextCopy, QuestionTextReturns.data(), 3) ||
         !CallsFrom(MusicFade, YesFadeReturns.data(), 3)) {
         std::fprintf(stderr, "msr: Hard Mode from the start: not this game's code, a new file starts on Normal\n");
@@ -137,10 +141,13 @@ void HookNewFileDifficulty() {
 // (0x51BBC4): 4.5 MB, the package heap's 20 MB, the main heap (the rest less 28 MB), 2 MB and 1.5 MB, each set up by
 // 0x51BB14 (this, start, end). It asks for 8 MB more here, and a call hook on that set-up ends the package heap 8 MB later
 // and starts the main heap 8 MB later: the main heap keeps its size and the last two their sizes, at the new end.
-constexpr u32 LinearSize = 0x704B18, LinearSizeOriginal = 0x03800000, LinearSizeRead = 0x108EC8;
-constexpr u32 HeapSetUp = 0x51BB14, PackageHeapSize = 0x51BC00, MainHeapSize = 0x51BBD0;   // add r5, #0x1400000; sub r7, #0x1c00000
-constexpr u32 PackageHeapReturn = 0x51BC14, MainHeapReturn = 0x51BC34;   // the set-up's calls for those two
+// The Japanese game asks for 57 MB, and its package heap is 21.3 MB (add r5, #0x1500000 and #0x4b000; its main heap the
+// rest less 29.3 MB: sub r7, #0x1d00000 and #0x4b000): the same 8 MB more.
+constexpr GameAddr LinearSize{0x704B18}, LinearSizeRead{0x108EC8};
+constexpr GameAddr HeapSetUp{0x51BB14}, PackageHeapSize{0x51BC00}, MainHeapSize{0x51BBD0};   // add r5, #0x1400000; sub r7, #0x1c00000
+constexpr GameAddr PackageHeapReturn{0x51BC14}, MainHeapReturn{0x51BC34};   // the set-up's calls for those two
 constexpr u32 PackageHeapExtra = 0x800000;
+u32 LinearSizeOriginal() { return g_release == MSR_JAPAN ? 0x03900000u : 0x03800000u; }
 
 void HeapSetUpHook(CPU* c) {
     if (c->r[14] == PackageHeapReturn) {
@@ -153,14 +160,16 @@ void HeapSetUpHook(CPU* c) {
 }
 
 void WidenPackageHeap() {
-    static constexpr u32 Returns[] = {PackageHeapReturn, MainHeapReturn};
-    if (rd32(LinearSize) != LinearSizeOriginal || rd32(LinearSizeRead) != 0xE5940018u || rd32(PackageHeapSize) != 0xE2855505u ||
-        rd32(MainHeapSize) != 0xE2407507u || !CallsFrom(HeapSetUp, Returns, 2)) {
-        std::fprintf(stderr, "msr: package heap: not this game's code, left at 20 MB\n");
+    static constexpr GameAddr Returns[] = {PackageHeapReturn, MainHeapReturn};
+    const bool japan = g_release == MSR_JAPAN;
+    if (!LinearSize || !LinearSizeRead || !PackageHeapSize || !MainHeapSize || rd32(LinearSize) != LinearSizeOriginal() ||
+        rd32(LinearSizeRead) != 0xE5940018u || rd32(PackageHeapSize) != (japan ? 0xE2855615u : 0xE2855505u) ||
+        rd32(MainHeapSize) != (japan ? 0xE240761Du : 0xE2407507u) || !CallsFrom(HeapSetUp, Returns, 2)) {
+        std::fprintf(stderr, "msr: package heap: not this game's code, left as it is\n");
         return;
     }
     if (!rt_add_call_hook(HeapSetUp, HeapSetUpHook)) return;
-    wr32(LinearSize, LinearSizeOriginal + PackageHeapExtra);
+    wr32(LinearSize, LinearSizeOriginal() + PackageHeapExtra);
 }
 
 // Floor contacts above 30 FPS. The collision's contact step (0x5440AC) keeps a contact only when the move goes at least
@@ -173,7 +182,7 @@ void WidenPackageHeap() {
 // frame time squared like that drop (the step's own frame time, the first word of its parameters): 0.1 at 30 FPS, 0.0043
 // at 144. Only a minimum of exactly 0.1 changes; the collector's other user (0x43E9xx) asks for 0.6.
 // PWR_NO_CONTACT_FIX=1: the game's 0.1 at every frame rate.
-constexpr u32 ContactStep = 0x5440AC, ContactAdd = 0x6BAEA8, ContactCollectorVtable = 0x6E76EC;
+constexpr GameAddr ContactStep{0x5440AC}, ContactAdd{0x6BAEA8}, ContactCollectorVtable{0x6E76EC};
 constexpr u32 ContactMinimum = 0x394, ContactMinimumBits = 0x3DCCCCCDu;   // the collector's field; 0.1f
 float contact_dt;   // the last contact step's frame time (the game's thread)
 
@@ -194,10 +203,11 @@ void ScaleContactMinimum() {
     // the step's push {r0-fp, ip, lr}, its collector at sp+0x10 (ldr r0, =vtable; str r0, [sp, #0x10]), its frame time
     // check (ldr r0, [r0]; cmp r0, #0x34000000) and its vstr s0, [sp, #0x3a4] of the literal 0.1; the add's
     // add r4, r1, #0x390 and vldmia r4, {s2, s3} (the minimum in s3)
-    if (rd32(ContactStep) != 0xE92D5FFFu || rd32(0x5440DC) != 0xE59F02D4u || rd32(0x5443B8) != ContactCollectorVtable ||
-        rd32(0x5440E0) != 0xE58D0010u || rd32(0x5440F8) != 0xE5900000u || rd32(0x544104) != 0xE350030Du ||
-        rd32(0x5440F0) != 0xED8D0AE9u || rd32(0x5443B0) != ContactMinimumBits || rd32(ContactCollectorVtable) != ContactAdd ||
-        rd32(0x6BAEAC) != 0xE2814E39u || rd32(0x6BAEC4) != 0xEC941A02u) {
+    if (!ContactStep || !ContactAdd || !ContactCollectorVtable || !Rel(0x5443B8) || !Rel(0x6BAEC4) ||
+        rd32(ContactStep) != 0xE92D5FFFu || rd32(Rel(0x5440DC)) != 0xE59F02D4u || rd32(Rel(0x5443B8)) != ContactCollectorVtable ||
+        rd32(Rel(0x5440E0)) != 0xE58D0010u || rd32(Rel(0x5440F8)) != 0xE5900000u || rd32(Rel(0x544104)) != 0xE350030Du ||
+        rd32(Rel(0x5440F0)) != 0xED8D0AE9u || rd32(Rel(0x5443B0)) != ContactMinimumBits || rd32(ContactCollectorVtable) != ContactAdd ||
+        rd32(Rel(0x6BAEAC)) != 0xE2814E39u || rd32(Rel(0x6BAEC4)) != 0xEC941A02u) {
         std::fprintf(stderr, "msr: floor contacts: not this game's code, the collision keeps its 30 FPS minimum\n");
         return;
     }
@@ -213,7 +223,7 @@ void ScaleContactMinimum() {
 // each frame they show, after the ending, from the menus, or in a state saved during them, and at no other time. While
 // it runs the compositor keeps their touch screen's emblem and shows them out of play (msr_credits_showing,
 // compositor.cpp: in the single view they showed twice; 2026-11-28).
-constexpr u32 CreditsUpdate = 0x262E98, CreditsUpdateSlot = 0x6CC37C;
+constexpr GameAddr CreditsUpdate{0x262E98}, CreditsUpdateSlot{0x6CC37C};
 std::atomic<long long> credits_seen_ns{0};   // when the update last ran (steady clock), 0 never
 
 long long SteadyNs() {
@@ -224,7 +234,8 @@ void CreditsUpdateHook(CPU*) { credits_seen_ns.store(SteadyNs(), std::memory_ord
 
 void WatchCredits() {
     // its push {r4-r8, lr} and mov r4, r0, and the credits object's method table holding it
-    if (rd32(CreditsUpdate) != 0xE92D41F0u || rd32(CreditsUpdate + 4) != 0xE1A04000u || rd32(CreditsUpdateSlot) != CreditsUpdate) {
+    if (!CreditsUpdate || !CreditsUpdateSlot || rd32(CreditsUpdate) != 0xE92D41F0u || rd32(CreditsUpdate + 4) != 0xE1A04000u ||
+        rd32(CreditsUpdateSlot) != CreditsUpdate) {
         std::fprintf(stderr, "msr: credits: not this game's code, left in the wide view\n");
         return;
     }
@@ -244,9 +255,9 @@ extern "C" int msr_credits_showing(void) {
 // the player has. The words added since a release; a rebuilt module checks them itself, which changes nothing here.
 extern "C" void msr_damage_hooks_install(void);   // cheats.cpp
 extern "C" void msr_patches_module_loaded(void) {
-    static constexpr u32 Unchecked[] = {
-        0x4E30C8,   // Hard Mode from the start: a new file's Play (2026-11-03)
-        0x25E300,   // the credits' scroll at the frame rate's pace (frame_rate.h StepPatches, main.c; #93, 2026-11-28)
+    const u32 Unchecked[] = {
+        Rel(0x4E30C8),   // Hard Mode from the start: a new file's Play (2026-11-03)
+        Rel(0x25E300),   // the credits' scroll at the frame rate's pace (frame_rate.h StepPatches, main.c; #93, 2026-11-28)
     };
     rt_code_patchable(Unchecked, static_cast<u32>(sizeof Unchecked / sizeof Unchecked[0]));
     HookNewFileDifficulty();

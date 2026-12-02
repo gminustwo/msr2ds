@@ -113,7 +113,7 @@ launcher (src/citra_qt/msr_recomp.cpp)
        Linux:   the system's python3 (else python-build-standalone), Zig 0.15.2, capstone 5.0.9
      build_module.py --setup-kit unpacks Zig (other systems' C libraries removed) and capstone
   2. build_module.py --dump <rom> --user <user> --kit <kit>
-       check    title 00040000001BB200 (USA) or 00040000001BFB00 (Europe), and the SHA-256 of the decompressed .code
+       check    title 00040000001BB200 (USA), 00040000001BFB00 (Europe) or 00040000001BFC00 (Japan), and the SHA-256 of the decompressed .code
        extract  ctr.py
        analyze  analyze.py + generate.py; ticks.cpp compiled with the kit's compiler
        compile  every shard with `zig c++` (-O1, x86-64-v2, no exceptions or RTTI), in parallel
@@ -136,6 +136,23 @@ game boot (src/core/arm/msr_aot/arm_aot.cpp, ARM_AOT::LoadModule)
   rebuild); `MSR_AOT_MODULE=<path>` loads another library, for tests.
 - Tested 2026-11-01: Windows (the launcher downloading and building, 156 s on an i9-14900K),
   and Linux in WSL (the system's Python, 185 s on 16 jobs, then the public AppImage loading it).
+
+## Other releases
+
+The tables here (`patchable.txt`, `extra_entries.txt`) and the port's own patches and hooks
+name the North American game's addresses. The European game's code is the same but for 22
+bytes, at none of them. The Japanese game is another build of the same code (its text 4260
+bytes longer, its data about 0x1000 higher), so its addresses come from
+`release_map_japan.inc`: ranges of North American addresses and how far each moved.
+`build_module.py` translates the tables through it, and msr-native
+(`native/runtime/release.c`, `msr_addr`) translates its own.
+
+`release_map.py` makes that table from both games' code (each `ctr.py`'s output; a
+developer's own dumps): functions matched by their instructions with branch targets left
+out, the code the Japanese game changed instruction by instruction, data from the matched
+functions' literal pools, and `release_map_manual.txt` over the rest. `--check <files>`
+lists the addresses in the port's sources that have no counterpart, or another instruction
+there. The table holds addresses only.
 
 ## Building a personal build with the code linked in
 

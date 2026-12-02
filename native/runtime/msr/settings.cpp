@@ -205,6 +205,7 @@ extern "C" int msr_original_3ds_start(void) {
 }
 
 extern "C" int msr_settings_language(void) {
+    if (g_release == MSR_JAPAN) return 0;   // the Japanese game: Japanese, its one language (the setting is the others')
     return MSR::GetOverlay().GetPlayerSettings().language;
 }
 

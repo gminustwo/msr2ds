@@ -25,12 +25,15 @@ extern "C" {
 
 namespace {
 
-constexpr u32 GamePointer = 0x76F314;
+// (the North American game's addresses; the running release's: release.h)
+constexpr GameAddr GamePointer{0x76F314};
 constexpr u32 HudHandle = 0x17FC, MinimapHandle = 0x550, IconHandle = 0x280;
-constexpr u32 MinimapVtable = 0x6E6120, IconVtable = 0x6E5FF8;
+constexpr GameAddr MinimapVtable{0x6E6120}, IconVtable{0x6E5FF8};
 constexpr u32 IconRect = 0x10, IconSize = 0x1C;
 
 bool Valid(u32 address) { return address >= 0x00100000 && k_region_state(address) != 0; }
+// the game's word at a North American address, in the running release, is this one
+bool Word(u32 usa, u32 want) { const u32 at = Rel(usa); return at && rd32(at) == want; }
 float Rf(u32 a) { u32 w = rd32(a); float f; std::memcpy(&f, &w, 4); return f; }
 // the object a handle at owner + offset stands for (0: none)
 u32 Held(u32 owner, u32 offset) {
@@ -57,9 +60,9 @@ extern "C" int msr_map_marker(float* x, float* y) {
     static int supported = -1;
     if (supported < 0) {
         // the code that finds the minimap and gives its icon the cell, as read above: this game, this version
-        supported = rd32(0x1A4D30) == 0xE2800B05u && rd32(0x1A4D34) == 0xE2800FFFu &&   // add r0, r0, #0x17FC
-                    rd32(0x1AE62C) == 0xE5900550u &&                                    // ldr r0, [r0, #0x550]
-                    rd32(0x507E24) == 0xE5940280u;                                      // ldr r0, [r4, #0x280]
+        supported = Word(0x1A4D30, 0xE2800B05u) && Word(0x1A4D34, 0xE2800FFFu) &&   // add r0, r0, #0x17FC
+                    Word(0x1AE62C, 0xE5900550u) &&                                  // ldr r0, [r0, #0x550]
+                    Word(0x507E24, 0xE5940280u);                                    // ldr r0, [r4, #0x280]
         if (!supported) std::fprintf(stderr, "msr: minimap: not this game's version, the minimap follows the marker's color\n");
     }
     if (!supported) return 0;
@@ -85,9 +88,9 @@ extern "C" int msr_map_marker(float* x, float* y) {
 extern "C" int msr_map_focus(void) {
     static int supported = -1;
     if (supported < 0) {
-        supported = rd32(0x1A4D30) == 0xE2800B05u && rd32(0x1AE62C) == 0xE5900550u &&
-                    rd32(0x510554) == 0xE5C4022Au && rd32(0x510040) == 0xE5C4022Bu &&   // strb r0, [r4, #0x22A / 0x22B]
-                    rd32(0x508010) == 0xE5C4622Au && rd32(0x50801C) == 0xE5C4622Bu;     // strb r6, ...: cleared
+        supported = Word(0x1A4D30, 0xE2800B05u) && Word(0x1AE62C, 0xE5900550u) &&
+                    Word(0x510554, 0xE5C4022Au) && Word(0x510040, 0xE5C4022Bu) &&   // strb r0, [r4, #0x22A / 0x22B]
+                    Word(0x508010, 0xE5C4622Au) && Word(0x50801C, 0xE5C4622Bu);     // strb r6, ...: cleared
         if (!supported) std::fprintf(stderr, "msr: minimap: not this game's version, the DNA scanner's map is not shown over the view\n");
     }
     if (!supported) return 0;
