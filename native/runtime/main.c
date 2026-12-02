@@ -940,6 +940,9 @@ int main(int argc, char **argv) {
 
     volatile int *done = k_start_main(0x100000);
     g_booted = 1;
+#ifdef __ANDROID__
+    msr_android_perf_thread();   /* the main thread (the VBlank loop, the presentation): in the performance hints (#37) */
+#endif
     double next = now_s(), last_stat = next; unsigned frames = 0;
     while (!*done && g_exit < 0) {
         {   /* PWR_HITCH (gsp.c): the longest pass of this loop between two game frames */
@@ -991,6 +994,24 @@ int main(int argc, char **argv) {
         stage_set(STAGE_MAIN, "presenting (video_frame)");
         if (!video_frame()) break;
         stage_set(STAGE_MAIN, NULL);   /* (the wait for the next tick and the 2 s stats) */
+#ifdef __ANDROID__
+        {   /* performance hints (#37, android.c): each game frame, its target and the busiest of the game's thread (the
+               frame less its time asleep or waiting, kernel.c) and the GX worker, as the 2 s load line counts them */
+            extern volatile uint64_t g_k_frame_idle_ns; extern unsigned long long g_gx_busy_ns; extern unsigned g_gsp_top_swaps;
+            static unsigned last_swaps; static double last_t; static uint64_t last_idle; static unsigned long long last_gx;
+            const unsigned swaps = g_gsp_top_swaps;
+            if (swaps != last_swaps) {
+                const double t = now_s(); const uint64_t idle = g_k_frame_idle_ns; const unsigned long long gx = g_gx_busy_ns;
+                if (last_t > 0 && swaps - last_swaps == 1) {
+                    const double frame = t - last_t, game = frame - (double)(idle - last_idle) / 1e9, gx_s = (double)(gx - last_gx) / 1e9;
+                    double work = game > gx_s ? game : gx_s;
+                    if (work > frame) work = frame;
+                    msr_android_perf_frame((int64_t)(1e9 / g_fps), work > 0 ? (int64_t)(work * 1e9) : 0);
+                }
+                last_swaps = swaps; last_t = t; last_idle = idle; last_gx = gx;
+            }
+        }
+#endif
         pt4 = now_s();
         { double d[4] = { pt1 - pt0, pt2 - pt1, pt3 - pt2, pt4 - pt3 }; for (int i = 0; i < 4; i++) if (d[i] * 1e3 > g_main_part_max[i]) g_main_part_max[i] = d[i] * 1e3; }
         frames++;

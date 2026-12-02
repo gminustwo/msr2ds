@@ -487,6 +487,8 @@ void k_background_thread(void) {
 void k_game_thread(void) {
 #ifdef __APPLE__
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(__ANDROID__)
+    { extern void msr_android_perf_thread(void); msr_android_perf_thread(); }   /* its performance hints (#37, android.c) */
 #endif
 }
 
