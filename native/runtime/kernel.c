@@ -203,8 +203,14 @@ void k_signal(KObject *o) {
 static KThread *running;
 int g_main_prio = 0x30;
 
+/* A thread a game mod adds on the 3DS's other core (svcCreateThread processor 1, its code not the game's) ran beside
+   the game's threads there; here it comes after every one of them, so a loop of its that waits without a system call
+   (Randovania's game connection, msr-remote-connector: its network thread waits so for the game thread to run the Lua
+   it received) cannot keep them from running. It still runs whenever they all wait, as each frame they do. */
+static int sched_prio(const KThread *t) { return t->beside ? 0x40 + t->prio : t->prio; }
+
 static int best_ready(KThread *self) {
-    for (int i = 0; i < MAX_THREADS; i++) { KThread *o = threads[i]; if (o && o != self && o->ready && o->prio < self->prio) return 0; }
+    for (int i = 0; i < MAX_THREADS; i++) { KThread *o = threads[i]; if (o && o != self && o->ready && sched_prio(o) < sched_prio(self)) return 0; }
     return 1;
 }
 static int freeze_req;
@@ -225,9 +231,9 @@ static void take_token(KThread *self) {
     self->ready = 1;
     /* a higher-priority thread that becomes ready (an interrupt's event, a timer) runs at the running thread's next loop
        head or function return, as on the 3DS, not only at its next svc or the end of its 1 ms slice */
-    if (running && running->prio > self->prio) { running->preempt = 1; __atomic_store_n(&running->cpu.budget, 0, __ATOMIC_RELAXED); }
+    if (running && sched_prio(running) > sched_prio(self)) { running->preempt = 1; __atomic_store_n(&running->cpu.budget, 0, __ATOMIC_RELAXED); }
     uint64_t w0 = 0; int lower = 0;
-    if (!(running == NULL && best_ready(self))) { w0 = now_ns(); lower = running && running->prio > self->prio; }
+    if (!(running == NULL && best_ready(self))) { w0 = now_ns(); lower = running && sched_prio(running) > sched_prio(self); }
     if (w0) k_ev(4, running ? (uint32_t)running->index : 0xff, 0);
     while (!self->abandon && !(running == NULL && best_ready(self) && (!freeze_req || self->nest > 1))) {
         t_blocked[self->index] = 1; pthread_cond_wait(&tcv[self->index], &K); t_blocked[self->index] = 0;
@@ -254,7 +260,7 @@ static void sched_point(KThread *self) {
     if (running == self) {
         if (freeze_req && self->nest <= 1) give_token(self);   /* a save state: stop here */
         else for (int i = 0; i < MAX_THREADS; i++) { KThread *o = threads[i];
-            if (o && o != self && o->ready && o->prio < self->prio) { give_token(self); break; } }
+            if (o && o != self && o->ready && sched_prio(o) < sched_prio(self)) { give_token(self); break; } }
     }
     take_token(self);
     pthread_mutex_unlock(&K);
@@ -553,7 +559,8 @@ void k_hang_report(void) {
     for (int i = 0; i < MAX_THREADS; i++) {
         KThread *t = threads[i];
         if (!t) continue;
-        fprintf(stderr, "hang:  k%d prio %d%s%s", t->index, t->prio, t->ready ? " ready" : "", t->finished ? " finished" : "");
+        fprintf(stderr, "hang:  k%d prio %d%s%s%s", t->index, t->prio, t->beside ? " (beside the game's threads)" : "", t->ready ? " ready" : "",
+                t->finished ? " finished" : "");
         if (!t->in_svc) { fprintf(stderr, " running guest code (or between svcs) pc %08x lr %08x\n", t->cpu.r[15], t->cpu.r[14]); continue; }
         fprintf(stderr, " in svc %02x lr %08x r0-r5 %08x %08x %08x %08x %08x %08x", t->svc_num, t->svc_lr,
                 t->svc_r[0], t->svc_r[1], t->svc_r[2], t->svc_r[3], t->svc_r[4], t->svc_r[5]);
@@ -626,9 +633,11 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     case 0x03: k_trace("ExitProcess"); exit(0);
     case 0x08: { /* CreateThread: r0 prio, r1 entry, r2 arg, r3 stacktop, r4 cpu -> r1 handle */
         /* code without recompiled code (a game mod's) runs on the fallback interpreter (dispatch.cpp) */
-        if (!rt_has_code(c->r[1])) fprintf(stderr, "kernel: thread at %08x: no recompiled code there, interpreted\n", c->r[1]);
+        const int added = !rt_has_code(c->r[1]), beside = added && (int)c->r[4] == 1;
+        if (added) fprintf(stderr, "kernel: thread at %08x: no recompiled code there, interpreted%s\n", c->r[1],
+                           beside ? "; beside the game's threads (it asked for the 3DS's other core)" : "");
         pthread_mutex_lock(&K); KThread *nt = new_thread(); pthread_mutex_unlock(&K);
-        nt->prio = (int)c->r[0];
+        nt->prio = (int)c->r[0]; nt->beside = beside;
         rt_cpu_init(&nt->cpu, c->r[1]);
         nt->cpu.tls = VA_TLS + 0x200u * (uint32_t)nt->index;
         nt->cpu.r[0] = c->r[2]; nt->cpu.r[13] = c->r[3]; nt->cpu.r[14] = EXIT_MAGIC;
@@ -1009,7 +1018,8 @@ void k_state_save(SBuf *b) {
     for (int i = 0; i < MAX_THREADS; i++) {
         KThread *t = threads[i]; if (!t) continue;
         ThreadRec r; memset(&r, 0, sizeof r);
-        r.index = t->index; r.handle = t->handle; r.obj = ks_id(t->obj); r.finished = (uint32_t)t->finished; r.prio = (uint32_t)t->prio;
+        r.index = t->index; r.handle = t->handle; r.obj = ks_id(t->obj); r.finished = (uint32_t)t->finished;
+        r.prio = (uint32_t)t->prio | (t->beside ? 0x100u : 0u);   /* (bit 8: beside the game's threads; older states lack it) */
         cpu_to_rec(&t->cpu, &r);
         if (!t->finished && t->in_svc) {
             int woken = t->svc_num == 0x22 && t->arb && ((ArbWaiter *)t->arb)->wake;
@@ -1102,7 +1112,8 @@ int k_state_load(SRd *r) {
             KThread *nt2 = calloc(1, sizeof *nt2); nt2->index = i; nt2->spawn = !rec->finished; t = nt2;
         }
         threads[i] = t;
-        t->handle = rec->handle; t->obj = ks_obj(rec->obj); t->finished = (int)rec->finished; t->prio = (int)rec->prio;
+        t->handle = rec->handle; t->obj = ks_obj(rec->obj); t->finished = (int)rec->finished; t->prio = (int)(rec->prio & 0xFF);
+        t->beside = (int)(rec->prio >> 8) & 1;
         t->ready = 0; t->in_svc = 0; t->preempt = 0; t->arb = NULL; t->nest = 0;
         t->resume_svc = rec->resume_svc;
         rec_to_cpu(rec, &t->cpu);

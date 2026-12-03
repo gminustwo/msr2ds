@@ -571,8 +571,32 @@ game's code needs no rebuild: the functions it touches run on a built-in
 interpreter. On Windows, Azahar's own mods folder for the game is listed too,
 off until you turn it on.
 
-A **Randovania** seed for Samus Returns is a game mod: put the folder Randovania
-exports in `mods/game`. Randovania's tracker can't connect to the game.
+### Randovania
+
+A [Randovania](https://randovania.org/games/samus_returns/) seed for Samus
+Returns is a game mod. Export it from Randovania (USA or European game file):
+
+- **Windows:** choose **Azahar**, then turn on **Azahar's mods folder** on the
+  Mods tab. Or choose a custom folder inside `mods/game`.
+- **Linux, macOS, Steam Deck:** choose a custom folder inside `mods/game`.
+- **Android:** export on a PC, then copy the folder into `mods/game` in the
+  app's user folder over USB.
+
+A seed plays from a new file. Turn it off on the Mods tab to play the game as it
+is again.
+
+Randovania's tracker and multiworld connect to the game while it runs. In
+Randovania's **Game Connection**, add **Samus Returns** and choose:
+
+- **Azahar** when msr2ds runs on the same computer.
+- **Luma3DS**, with the device's IP address, when msr2ds runs on another device
+  (a Steam Deck, another PC, a phone). On a PC or Steam Deck, first turn on
+  **Randovania from other devices** on the Game tab (it shows with a seed on) and
+  start the game again; Windows may then ask whether msr2ds may use the network.
+  The Android app always takes connections.
+
+The game takes the connection about 10 seconds after it starts (port 42069), and
+again after a quick load.
 
 ### Music mods
 

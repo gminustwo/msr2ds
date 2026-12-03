@@ -83,6 +83,7 @@ void PlayerSettings::Load(const std::string& path) {
         language = 1;   // English
     }
     flag("discord_presence", discord_presence);
+    flag("randovania_lan", randovania_lan);
     flag("original_3ds", original_3ds);
     flag("skip_launcher", skip_launcher);
     flag("custom_video", custom_video);
@@ -146,6 +147,7 @@ void PlayerSettings::Save(const std::string& path) const {
     number("damage_dealt", damage_dealt);
     number("language", language);
     flag("discord_presence", discord_presence);
+    flag("randovania_lan", randovania_lan);
     flag("original_3ds", original_3ds);
     flag("skip_launcher", skip_launcher);
     flag("custom_video", custom_video);
@@ -179,6 +181,10 @@ extern "C" int msr_settings_load(const char* path) {
 
 extern "C" int msr_settings_frame_rate(void) {
     return MSR::GetOverlay().GetPlayerSettings().AsPlayed().frame_rate;
+}
+
+extern "C" int msr_settings_randovania_lan(void) {   // (soc.c: read when the game's server binds)
+    return MSR::GetOverlay().GetPlayerSettings().randovania_lan;
 }
 
 extern "C" int msr_settings_wide_culling(void) {

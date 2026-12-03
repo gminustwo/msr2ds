@@ -207,6 +207,9 @@ static void nfc_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
 }
 
+void soc_handle(KThread *t, uint32_t *cmd, KObject *s);   /* soc.c: sockets (a Randovania seed's game connection) */
+void soc_state_loaded(void);
+
 static const Service services[] = {
     { "srv:", srv_handle },
     { "fs:USER", fs_user_handle },
@@ -230,6 +233,7 @@ static const Service services[] = {
     { "frd:u", generic_handle },
     { "cecd:u", generic_handle },
     { "boss:U", generic_handle },
+    { "soc:U", soc_handle },
 };
 
 const Service *svc_find(const char *name) {
@@ -245,4 +249,5 @@ void services_state_save(SBuf *b) {
 void services_state_load(SRd *r) {
     SR(r, apt); sr_get(r, hid_handles, sizeof hid_handles); sr_get(r, ir_ev, sizeof ir_ev); sr_get(r, nfc_ev, sizeof nfc_ev);
     if (hid_handles[0]) input_bind(k_obj(hid_handles[0]), k_obj(hid_handles[1]));   /* input.c writes the pads there */
+    soc_state_loaded();
 }

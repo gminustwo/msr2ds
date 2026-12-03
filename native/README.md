@@ -381,6 +381,23 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   lists the functions each changed word turns off); code a mod adds runs there too, its threads included. A Randovania
   seed is such a mod (41 changed words, 14 functions interpreted, 60 FPS); its loader's OpenProcess and
   ControlProcessMemory succeed; with one the Fusion suit setting stays off, as in the emulator build.
+- Randovania's game connection (2026-12-02, `soc.c`): a seed's code (msr-remote-connector, linked with libctru) starts
+  a thread that calls socInit and serves TCP port 42069; Randovania connects (`randovania/game_connection/executor/
+  mercury_executor.py`: a handshake, then Lua for the game thread to run, answered with its result; pickups and
+  inventory come back as packets). `soc:U` answers libctru's requests (Initialize, Socket, Bind, Listen, Accept,
+  RecvFrom 7/8, SendTo 9/0xA, Close, Shutdown, Get/SetSockOpt, Fcntl, ShutdownSockets) with host sockets, always
+  non-blocking on the host: a request the guest makes blocking waits outside the run token (and gives up for a save
+  state being loaded); errors are libctru's indices (`soc_common.c`). On a PC the server's INADDR_ANY becomes
+  127.0.0.1 unless the Game tab's Randovania from other devices (`randovania_lan`) or `MSR_RANDOVANIA_LAN=1` says
+  otherwise (no firewall prompt, the game's Lua not open to the network); Android takes every address. A save state's
+  load closes the connections the game accepted (the game in the state knows nothing of them) and Randovania connects
+  again. `PWR_SOC_TRACE=1` logs each request.
+  The connector's thread asks for the 3DS's other core (processor 1) and waits for the game thread in a loop without
+  a system call (its sleep is a newlib stub that returns ENOSYS): at priority 30, above the main thread's 48, it held
+  the run token and the game froze on its first Lua. A thread a mod adds on processor 1 now comes after every game
+  thread (`kernel.c` `sched_prio`; saved in bit 8 of a state's thread priority): it runs whenever they all wait. Tested
+  with Randovania's protocol from a script (handshake, its first query, a 3983-byte request, reconnects, polling
+  through two quick loads): answers in ~16 ms, 60 FPS throughout.
 - The Mods and Textures tabs follow their folders (2026-11-04, `overlay_host.cpp` ModsScanner): while one of them
   shows, in the launcher or the game, a thread of its own scans the folders again about once a second, so a pack or
   mod copied in with the menu open appears with what it holds (a pack's texture count grows while it is copied), and
@@ -577,7 +594,6 @@ presenter run on Vulkan 1.1 (`g_vk_rp`, `vk_rp.h`). On a PC `--renderer=auto` st
   read-back and part of a frame's presentation, and `VK_EXT_device_fault`; on the first `VK_ERROR_DEVICE_LOST` the log
   lists the last markers reached (a pass with its target) and the driver's fault report. No measurable cost (144 FPS,
   GPU 1.7 ms a frame either way); `PWR_VK_NO_DIAG=1` leaves both off.
-- Not here: the randomizer's remote connection (Randovania's tracker: no `soc:U`).
 - Linux: the public AppImage ships it (`tools/package/appimage.sh`, when Vulkan's headers and glslc or
   glslangValidator are there). Tested on a Steam Deck OLED (RADV, 2026-11-03), at the landing site with the 4x texture
   pack, `PWR_GX_STATS=1` and `--fps=144` for the most it does:

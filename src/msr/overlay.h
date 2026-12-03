@@ -76,6 +76,9 @@ struct PlayerSettings {
     int damage_dealt = 100;   ///< msr-native: percent of a hit's damage enemies take (Cheats::DamageDealtChoices)
     int language = 1; ///< The game's text: a 3DS system language, one of Languages (msr-native)
     bool discord_presence = true; ///< msr-native: Discord Rich Presence (runtime/msr/discord.cpp)
+    /// msr-native (a PC): a Randovania seed's game connection (runtime/soc.c) takes other devices' connections, not
+    /// only this computer's. Off by default; the Android app always takes them.
+    bool randovania_lan = false;
     /// msr-native: 3DS mode, from the game's next start (Presentation::original). Never on by default, and no preset
     /// turns it on.
     bool original_3ds = false;
