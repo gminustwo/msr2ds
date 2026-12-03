@@ -61,6 +61,11 @@ typedef struct KThread {
     volatile int abandon; int dead, parked, spawn, nest; void *arb; uint32_t resume_svc;
 } KThread;
 
+/* (#37) the frame thread's longest svc in one game frame (its time less its waits, the run token and its own GX commands):
+   kernel.c fills the one for the frame under way, gsp.c reads the one of the frame that just ended */
+typedef struct KFrameSvc { uint64_t ns; uint32_t num, cmd, lr; const char *ipc; unsigned frame; } KFrameSvc;
+extern KFrameSvc g_k_frame_svc_max[2];
+
 typedef struct Service {
     const char *name;
     void (*handle)(KThread *t, uint32_t *cmd, KObject *session);   /* cmd = host pointer to the TLS command buffer */

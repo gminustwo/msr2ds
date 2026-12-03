@@ -738,22 +738,31 @@ volatile uint64_t g_main_tick_late_ns;   /* how late the main loop gave the VBla
    and its own GX time in that work, the GX commands' time, and how late the VBlank came. Which of them grows in the
    frames that miss says what to look at. */
 static void missed_line(void) {
-    extern double g_frame_split[2][5]; extern unsigned g_frame_split_n[2];
-    static double last[2][5]; static unsigned last_n[2];
-    double f[2][5]; unsigned n[2];
+    extern double g_frame_split[2][8]; extern unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
+    extern volatile int g_k_cpu_clock_ok; extern void gsp_missed_worst_line(void);
+    static double last[2][8]; static unsigned last_n[2], last_game, last_gx;
+    double f[2][8]; unsigned n[2];
     for (int k = 0; k < 2; k++) {
         n[k] = g_frame_split_n[k] - last_n[k]; last_n[k] = g_frame_split_n[k];
-        for (int i = 0; i < 5; i++) { f[k][i] = n[k] ? (g_frame_split[k][i] - last[k][i]) / n[k] : 0; last[k][i] = g_frame_split[k][i]; }
+        for (int i = 0; i < 8; i++) { f[k][i] = n[k] ? (g_frame_split[k][i] - last[k][i]) / n[k] : 0; last[k][i] = g_frame_split[k][i]; }
     }
+    const unsigned game = g_frame_missed_game - last_game, gx = g_frame_missed_gx - last_gx;
+    last_game = g_frame_missed_game; last_gx = g_frame_missed_gx;
     if (!n[0] && !n[1]) return;
+    char cpu[2][24];   /* (the frame thread's processor time: "?" without a thread clock) */
+    for (int k = 0; k < 2; k++) if (g_k_cpu_clock_ok) snprintf(cpu[k], sizeof cpu[k], "%.1f", f[k][5]); else snprintf(cpu[k], sizeof cpu[k], "?");
     if (!n[1]) {
-        fprintf(stderr, "native: no frame missed its VBlank (%u); per frame: the game's thread at work %.1f ms (waiting for its turn %.1f, its GX commands "
-                "and its waits for the GX thread %.1f), GX commands %.1f ms, the VBlank late %.1f ms\n", n[0], f[0][0], f[0][1], f[0][2], f[0][3], f[0][4]);
+        fprintf(stderr, "native: no frame missed its VBlank (%u); per frame: the game's thread at work %.1f ms (on the processor %s, the game's code "
+                "%.2f million cycles, waiting for its turn %.1f, in svcs %.1f, its GX commands and its waits for the GX thread %.1f), GX commands %.1f ms, "
+                "the VBlank late %.1f ms\n", n[0], f[0][0], cpu[0], f[0][7], f[0][1], f[0][6], f[0][2], f[0][3], f[0][4]);
         return;
     }
-    fprintf(stderr, "native: frames that missed their VBlank: %u of %u; per frame, those / the others: the game's thread at work %.1f / %.1f ms "
-            "(waiting for its turn %.1f / %.1f, its GX commands and its waits for the GX thread %.1f / %.1f), GX commands %.1f / %.1f ms, "
-            "the VBlank late %.1f / %.1f ms\n", n[1], n[0] + n[1], f[1][0], f[0][0], f[1][1], f[0][1], f[1][2], f[0][2], f[1][3], f[0][3], f[1][4], f[0][4]);
+    fprintf(stderr, "native: frames that missed their VBlank: %u of %u (the game's thread at work longer than a frame in %u, the GX commands in %u); "
+            "per frame, those / the others: the game's thread at work %.1f / %.1f ms (on the processor %s / %s, the game's code %.2f / %.2f million cycles, "
+            "waiting for its turn %.1f / %.1f, in svcs %.1f / %.1f, its GX commands and its waits for the GX thread %.1f / %.1f), GX commands %.1f / %.1f ms, "
+            "the VBlank late %.1f / %.1f ms\n", n[1], n[0] + n[1], game, gx, f[1][0], f[0][0], cpu[1], cpu[0], f[1][7], f[0][7], f[1][1], f[0][1],
+            f[1][6], f[0][6], f[1][2], f[0][2], f[1][3], f[0][3], f[1][4], f[0][4]);
+    gsp_missed_worst_line();
 }
 /* (#37) where the GX commands' time goes, per game frame: the command lists (their draws, the texture lookups in them,
    their submissions), hashing guest memory to catch the game's writes, render targets written back to guest memory, waits

@@ -446,6 +446,7 @@ extern "C" void rt_run(CPU* c) {
         if (ctx.r[15] == EXIT_MAGIC || k_abandoned()) {
             return;
         }
+        k_ticks_note(ctx.ticks);
         ctx.ticks = 0;
         ctx.budget = k_preempt_take() ? 0 : kSlice;
         ctx.exit = MsrAot::Exit::Branch;
@@ -490,6 +491,8 @@ extern "C" void rt_run(CPU* c) {
             break;
         case MsrAot::Exit::Svc:
             mxcsr.Leave();
+            k_ticks_note(ctx.ticks);   // (counted before the svc: the frame limiter's sleep ends the frame's work)
+            ctx.ticks = 0;
             rt_svc(c, ctx.svc, ctx.r[15] - (ctx.thumb ? 2 : 4));
             mxcsr.Enter(ctx.fpscr);
             break;

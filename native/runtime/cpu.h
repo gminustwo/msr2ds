@@ -83,6 +83,7 @@ void k_slice_end(void);                        /* kernel.c: a time slice ran out
 int k_preempt_take(void);                      /* kernel.c: a higher-priority thread asked to run (end the slice now) */
 int k_abandoned(void);                         /* kernel.c: a save state is loading: leave rt_run now */
 void k_nest(int d);                            /* kernel.c: rt_run entered (+1) or left (-1) on this thread */
+void k_ticks_note(uint64_t ticks);             /* kernel.c: the ARM11 cycles a slice ran (the frame thread's: gsp.c, #37) */
 #define EXIT_MAGIC 0xFFFFFFF0u
 
 #ifdef __cplusplus
