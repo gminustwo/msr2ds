@@ -375,7 +375,12 @@ JNIEXPORT void JNICALL Java_io_github_gminustwo_msrnative_BottomDisplay_bottomTo
    at 120 FPS 7.5 and 7 ms on the same phone: between frames, with the threads asleep, Android lowers the processor's
    clock, and the next frame runs slower; 60 FPS fell to 45-54. A hint session tells it the frame's target and how long
    each frame's work took, so it keeps the clock where the frames fit. The game's threads (k_game_thread) and the main
-   thread are in it; loaded from libandroid.so (the app runs from Android 10). PWR_NO_PERF_HINT=1: none. */
+   thread are in it; loaded from libandroid.so (the app runs from Android 10). PWR_NO_PERF_HINT=1: none.
+   (2.5.6) Two sessions: [0] the GX worker, the threads it waits for, the timers, the DSP clock and the main thread, with
+   the GX worker's time; [1] the game's own threads (its guest threads, kernel.c guest_begin: they take turns, and run on
+   the fastest cores), with the game's thread's time against a smaller share of the frame (main.c). 2.5.5's log from the
+   S25+: one session with both, and the GX worker's ~8 ms the larger, against 13.3: the fast cores ran at ~1.0 GHz of
+   their 4.3, and a frame that lost time had little room left. */
 #include <dlfcn.h>
 #include <sys/syscall.h>
 typedef struct APerformanceHintManager APerformanceHintManager;
@@ -389,17 +394,33 @@ static struct {
     int (*set_threads)(APerformanceHintSession *, const pid_t *, size_t);   /* API 34; else a new session */
 } ph;
 static pthread_mutex_t ph_lock = PTHREAD_MUTEX_INITIALIZER;
-static int32_t ph_tids[64]; static size_t ph_ntids; static int ph_changed, ph_state;   /* 0 not tried, 1 on, -1 none */
-static APerformanceHintSession *ph_session; static int64_t ph_target;
+static int ph_state;   /* 0 not tried, 1 on, -1 none */
+typedef struct { int32_t tids[64]; size_t n; int changed, told; APerformanceHintSession *s; int64_t target; } PhSet;
+static PhSet ph_set[2];
+static void ph_add(PhSet *p, int32_t tid) {
+    for (size_t i = 0; i < p->n; i++) if (p->tids[i] == tid) return;
+    if (p->n < sizeof p->tids / sizeof p->tids[0]) { p->tids[p->n++] = tid; p->changed = 1; }
+}
+static void ph_remove(PhSet *p, int32_t tid) {
+    for (size_t i = 0; i < p->n; i++) if (p->tids[i] == tid) { p->tids[i] = p->tids[--p->n]; p->changed = 1; return; }
+}
 
 void msr_android_perf_thread(void) {
     pthread_mutex_lock(&ph_lock);
-    if (ph_ntids < sizeof ph_tids / sizeof ph_tids[0]) { ph_tids[ph_ntids++] = (int32_t)syscall(SYS_gettid); ph_changed = 1; }
+    ph_add(&ph_set[0], (int32_t)syscall(SYS_gettid));
+    pthread_mutex_unlock(&ph_lock);
+}
+/* (2.5.6) kernel.c: the calling thread is one of the game's own (begin, moved from session 0 to 1), or has ended */
+void msr_android_perf_guest(int begin) {
+    const int32_t tid = (int32_t)syscall(SYS_gettid);
+    pthread_mutex_lock(&ph_lock);
+    ph_remove(&ph_set[0], tid);
+    if (begin) ph_add(&ph_set[1], tid); else ph_remove(&ph_set[1], tid);
     pthread_mutex_unlock(&ph_lock);
 }
 
-void msr_android_perf_frame(int64_t target_ns, int64_t work_ns) {
-    if (ph_state < 0 || target_ns <= 0) return;
+void msr_android_perf_frame(int which, int64_t target_ns, int64_t work_ns) {
+    if (ph_state < 0 || target_ns <= 0 || which < 0 || which > 1) return;
     if (!ph_state) {
         void *lib = getenv("PWR_NO_PERF_HINT") ? NULL : dlopen("libandroid.so", RTLD_NOW);
         if (lib) {
@@ -416,21 +437,22 @@ void msr_android_perf_frame(int64_t target_ns, int64_t work_ns) {
             return;
         }
     }
+    PhSet *p = &ph_set[which];
     pthread_mutex_lock(&ph_lock);
-    if (ph_changed && ph_ntids) {   /* threads came since: the session takes them all */
-        if (!ph_session || !ph.set_threads || ph.set_threads(ph_session, ph_tids, ph_ntids) != 0) {
-            if (ph_session) ph.close(ph_session);
-            ph_session = ph.create(ph.get_manager(), ph_tids, ph_ntids, target_ns);
-            ph_target = target_ns;
+    if (p->changed) {   /* threads came or went since: the session takes them all */
+        if (!p->n) { if (p->s) ph.close(p->s); p->s = NULL; }
+        else if (!p->s || !ph.set_threads || ph.set_threads(p->s, p->tids, p->n) != 0) {
+            if (p->s) ph.close(p->s);
+            p->s = ph.create(ph.get_manager(), p->tids, p->n, target_ns);
+            p->target = target_ns;
         }
-        static int told;
-        if (!told++ || !ph_session)
-            fprintf(stderr, "native: performance hints: %s for %zu threads, a frame's target %.1f ms\n",
-                    ph_session ? "a session" : "no session (refused)", ph_ntids, (double)target_ns / 1e6);
-        ph_changed = 0;
+        if (p->n && (!p->told++ || !p->s))
+            fprintf(stderr, "native: performance hints%s: %s for %zu threads, a frame's target %.1f ms\n", which ? " for the game's own threads" : "",
+                    p->s ? "a session" : "no session (refused)", p->n, (double)target_ns / 1e6);
+        p->changed = 0;
     }
-    pthread_mutex_unlock(&ph_lock);
-    if (!ph_session) return;
-    if (target_ns != ph_target) { ph.update_target(ph_session, target_ns); ph_target = target_ns; }
-    if (work_ns > 0) ph.report(ph_session, work_ns);
+    APerformanceHintSession *s = p->s;
+    if (s && target_ns != p->target) { ph.update_target(s, target_ns); p->target = target_ns; }
+    if (s && work_ns > 0) ph.report(s, work_ns);
+    pthread_mutex_unlock(&ph_lock);   /* (held over the report: kernel.c's guest threads may close the session meanwhile) */
 }

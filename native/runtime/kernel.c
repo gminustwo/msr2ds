@@ -195,9 +195,12 @@ int k_frame_proc(KProcFiles *f, KFrameProc *p) {
 #ifdef __linux__
 #define LS_NAMES 8
 #define LS_CPUS 32
-/* (2.5.5) for the samples on a core or ready for one: which core (its run queue), and that core's clock (cpufreq) */
+#define IRQ_SOFT 12
+/* (2.5.5) for the samples on a core or ready for one: which core (its run queue), and that core's clock (cpufreq);
+   (2.5.6) per frame: the system's IRQ pressure (us) and the softirqs on the game's cores, per type (irq_frame) */
 typedef struct { unsigned n[3]; struct { char name[48]; unsigned n; } w[LS_NAMES]; unsigned w_other;
-                 unsigned cpu[LS_CPUS]; double khz; unsigned khz_n; } LateTally;
+                 unsigned cpu[LS_CPUS]; double khz; unsigned khz_n;
+                 unsigned frames, psi_n, soft_n; double psi_us, soft[IRQ_SOFT]; } LateTally;
 static LateTally ls_sum[2];   /* [the others, the missed] */
 static pthread_mutex_t LS = PTHREAD_MUTEX_INITIALIZER;
 static volatile int ls_on;
@@ -216,6 +219,8 @@ static void ls_merge(LateTally *to, const LateTally *from) {
     to->w_other += from->w_other;
     for (int c = 0; c < LS_CPUS; c++) to->cpu[c] += from->cpu[c];
     to->khz += from->khz; to->khz_n += from->khz_n;
+    to->frames += from->frames; to->psi_n += from->psi_n; to->soft_n += from->soft_n; to->psi_us += from->psi_us;
+    for (int k = 0; k < IRQ_SOFT; k++) to->soft[k] += from->soft[k];
 }
 /* a core's clock now, in kHz (0: not readable) */
 static double ls_khz(int cpu) {
@@ -282,12 +287,204 @@ static void ls_where(int tid, char *out, size_t n) {
     }
     snprintf(out, n, "?");
 }
+/* (#37, 2.5.6) Interrupt counters for the late frames: what took the ~9 ms a late frame lost in 2.5.4's and 2.5.5's
+   logs (S25+) while the game's thread ran, time the kernel counted neither as the thread's nor as waiting for a core:
+   interrupts, or time a hypervisor took. Whichever of these the system lets an app read (the sampler says which as it
+   starts): /proc/pressure/irq (the time tasks waited behind interrupts, all cores) and /proc/softirqs (on the game's
+   cores) at each frame's end, for the late frames and the others; every 2 s /proc/stat (the game's cores' time in
+   interrupts and softirqs, and taken by a hypervisor) and /proc/interrupts (which interrupts come to the game's cores,
+   and how often). */
+typedef unsigned long CoreMask;   /* bit c: core c (LS_CPUS of them at most) */
+static CoreMask fc_want; static int fc_mode;   /* the game's cores (fast_cores_init); fc_mode 0: any core */
+static int irq_core(int cpu) { return cpu >= 0 && cpu < LS_CPUS && (fc_mode <= 0 || (fc_want >> cpu & 1)); }
+static ssize_t irq_file(const char *path, char *b, size_t n) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t at = 0; ssize_t r;
+    while (at < n - 1 && (r = read(fd, b + at, n - 1 - at)) > 0) at += (size_t)r;
+    close(fd);
+    b[at] = 0;
+    return (ssize_t)at;
+}
+static const char *irq_line_end(const char *p) { const char *e = strchr(p, '\n'); return e ? e + 1 : p + strlen(p); }
+/* the CPU numbers of /proc/softirqs' or /proc/interrupts' columns, from its first line ("CPU0 CPU1 ..."); returns their
+   count and moves *p past that line */
+static int irq_columns(const char **p, int *cols, int max) {
+    int n = 0; const char *s = *p, *e = irq_line_end(s);
+    while (s < e && n < max) { const char *c = strstr(s, "CPU"); if (!c || c >= e) break; cols[n++] = atoi(c + 3); s = c + 3; }
+    *p = e;
+    return n;
+}
+/* a line's counts in the game's cores' columns, summed; *q is left after them */
+static unsigned long long irq_counts(const char **q, const int *cols, int nc) {
+    unsigned long long sum = 0;
+    for (int c = 0; c < nc; c++) {
+        char *x; const unsigned long long v = strtoull(*q, &x, 10);
+        if (x == *q) break;
+        *q = x;
+        if (irq_core(cols[c])) sum += v;
+    }
+    return sum;
+}
+static char soft_names[IRQ_SOFT][12]; static int soft_types;
+static int irq_softirqs(unsigned long long *v) {   /* per type; returns how many types */
+    static char b[8192]; const char *p = b;
+    if (irq_file("/proc/softirqs", b, sizeof b) <= 0) return 0;
+    int cols[64]; const int nc = irq_columns(&p, cols, 64);
+    int k = 0;
+    while (*p && k < IRQ_SOFT) {
+        const char *e = irq_line_end(p);
+        while (*p == ' ') p++;
+        const char *colon = strchr(p, ':');
+        if (!colon || colon >= e) { p = e; continue; }
+        if (k >= soft_types) { const int l = (int)(colon - p); snprintf(soft_names[k], sizeof soft_names[k], "%.*s", l < 11 ? l : 11, p); }
+        const char *q = colon + 1;
+        v[k++] = irq_counts(&q, cols, nc);
+        p = e;
+    }
+    if (k > soft_types) soft_types = k;
+    return k;
+}
+static int irq_pressure(unsigned long long *us) {   /* /proc/pressure/irq's total, in us */
+    char b[256];
+    if (irq_file("/proc/pressure/irq", b, sizeof b) <= 0) return 0;
+    const char *t = strstr(b, "total=");
+    if (!t) return 0;
+    *us = strtoull(t + 6, NULL, 10);
+    return 1;
+}
+static int irq_stat(unsigned long long v[3]) {   /* the game's cores: interrupts, softirqs, taken (steal), in clock ticks */
+    static char b[16384];
+    if (irq_file("/proc/stat", b, sizeof b) <= 0) return 0;
+    v[0] = v[1] = v[2] = 0;
+    int any = 0;
+    for (const char *p = b; *p; p = irq_line_end(p)) {
+        if (strncmp(p, "cpu", 3) || p[3] < '0' || p[3] > '9') continue;
+        int cpu; unsigned long long f[8];   /* user nice system idle iowait irq softirq steal */
+        if (sscanf(p, "cpu%d %llu %llu %llu %llu %llu %llu %llu %llu", &cpu, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7]) == 9 && irq_core(cpu)) {
+            v[0] += f[5]; v[1] += f[6]; v[2] += f[7]; any = 1;
+        }
+    }
+    return any;
+}
+#define IRQ_LINES 1024
+static struct { char label[12], name[44]; unsigned long long last, acc; } irq_tab[IRQ_LINES];
+static int irq_tab_n;
+static void irq_name(const char *q, const char *e, char *out, size_t n) {   /* the line's words after its counts, the last n-1 characters */
+    char w[256]; size_t m = 0;
+    for (; q < e && *q != '\n' && m < sizeof w - 1; q++) if (*q != ' ' || (m && w[m - 1] != ' ')) w[m++] = *q;
+    while (m && w[m - 1] == ' ') m--;
+    const size_t keep = m < n - 1 ? m : n - 1;   /* (the end: the device's name) */
+    memcpy(out, w + m - keep, keep);
+    out[keep] = 0;
+}
+static int irq_interrupts(void) {   /* (under LS) each line's count on the game's cores since the last call, added to its acc */
+    static char b[262144]; const char *p = b;
+    if (irq_file("/proc/interrupts", b, sizeof b) <= 0) return 0;
+    int cols[64]; const int nc = irq_columns(&p, cols, 64);
+    for (int i = 0; *p; i++) {
+        const char *e = irq_line_end(p), *s = p;
+        p = e;
+        while (*s == ' ') s++;
+        const char *colon = strchr(s, ':');
+        if (!colon || colon >= e) continue;
+        char label[12]; const int l = (int)(colon - s); snprintf(label, sizeof label, "%.*s", l < 11 ? l : 11, s);
+        const char *q = colon + 1;
+        const unsigned long long sum = irq_counts(&q, cols, nc);
+        int k = i < irq_tab_n && !strcmp(irq_tab[i].label, label) ? i : -1;   /* (the lines keep their order) */
+        for (int j = 0; k < 0 && j < irq_tab_n; j++) if (!strcmp(irq_tab[j].label, label)) k = j;
+        if (k < 0) {
+            if (irq_tab_n >= IRQ_LINES) continue;
+            k = irq_tab_n++;
+            snprintf(irq_tab[k].label, sizeof irq_tab[k].label, "%s", label);
+            irq_name(q, e, irq_tab[k].name, sizeof irq_tab[k].name);
+            irq_tab[k].last = sum; irq_tab[k].acc = 0;
+            continue;
+        }
+        if (sum >= irq_tab[k].last) irq_tab[k].acc += sum - irq_tab[k].last;
+        irq_tab[k].last = sum;
+    }
+    return 1;
+}
+/* what the system lets an app read (the sampler, as it starts), and the 2 s readings since the last stats line (under LS) */
+static struct { int psi, soft, stat, irqs; unsigned long long stat_last[3], stat_acc[3]; double since; } irq_blk;
+static double irq_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec / 1e9; }
+static void irq_block_read(int first) {   /* every 2 s, on the sampler */
+    unsigned long long v[3];
+    pthread_mutex_lock(&LS);
+    if (irq_blk.stat && irq_stat(v)) {
+        if (!first) for (int i = 0; i < 3; i++) if (v[i] >= irq_blk.stat_last[i]) irq_blk.stat_acc[i] += v[i] - irq_blk.stat_last[i];
+        memcpy(irq_blk.stat_last, v, sizeof v);
+    }
+    if (irq_blk.irqs) irq_interrupts();
+    if (first) {
+        for (int k = 0; k < irq_tab_n; k++) irq_tab[k].acc = 0;
+        irq_blk.since = irq_now();
+    }
+    pthread_mutex_unlock(&LS);
+}
+/* k_late_line: the interrupts line for a stats block with late frames (t: [the others, the late]); resets the block */
+static void irq_line(const LateTally *t, int print) {
+    char s[1200] = ""; size_t at = 0;
+    pthread_mutex_lock(&LS);
+    const double secs = irq_now() - irq_blk.since;
+    if (print) {
+        if (irq_blk.psi && t[1].psi_n && t[0].psi_n)
+            at += (size_t)snprintf(s + at, sizeof s - at, "; the system's IRQ pressure %.2f / %.2f ms a frame", t[1].psi_us / 1e3 / t[1].psi_n, t[0].psi_us / 1e3 / t[0].psi_n);
+        if (irq_blk.soft && t[1].soft_n && t[0].soft_n && at < sizeof s) {
+            double a = 0, b = 0;
+            for (int k = 0; k < soft_types; k++) { a += t[1].soft[k]; b += t[0].soft[k]; }
+            at += (size_t)snprintf(s + at, sizeof s - at, "; softirqs %.1f / %.1f a frame", a / t[1].soft_n, b / t[0].soft_n);
+            int done[IRQ_SOFT] = { 0 }, listed = 0;
+            for (int r = 0; r < 4 && at < sizeof s; r++) {   /* the types that came most in the late frames */
+                int best = -1;
+                for (int k = 0; k < soft_types; k++) if (!done[k] && (best < 0 || t[1].soft[k] > t[1].soft[best])) best = k;
+                if (best < 0 || t[1].soft[best] <= 0) break;
+                done[best] = 1;
+                at += (size_t)snprintf(s + at, sizeof s - at, "%s%s %.1f / %.1f", listed++ ? ", " : " (", soft_names[best],
+                                       t[1].soft[best] / t[1].soft_n, t[0].soft[best] / t[0].soft_n);
+            }
+            if (listed && at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, ")");
+        }
+        const double tick = (double)sysconf(_SC_CLK_TCK);
+        if (irq_blk.stat && tick > 0 && secs > 0 && at < sizeof s)
+            at += (size_t)snprintf(s + at, sizeof s - at, "; in the last %.0f s there: in interrupts %.0f ms, softirqs %.0f ms, taken by a hypervisor %.0f ms", secs,
+                                   irq_blk.stat_acc[0] * 1e3 / tick, irq_blk.stat_acc[1] * 1e3 / tick, irq_blk.stat_acc[2] * 1e3 / tick);
+        if (irq_blk.irqs && secs > 0 && at < sizeof s) {
+            int done[IRQ_LINES]; memset(done, 0, sizeof done);
+            for (int r = 0; r < 4 && at < sizeof s; r++) {
+                int best = -1;
+                for (int k = 0; k < irq_tab_n; k++) if (!done[k] && (best < 0 || irq_tab[k].acc > irq_tab[best].acc)) best = k;
+                if (best < 0 || !irq_tab[best].acc) break;
+                done[best] = 1;
+                at += (size_t)snprintf(s + at, sizeof s - at, "%s%s %.0f/s (%s)", r ? ", " : "; the most frequent interrupts there: ",
+                                       irq_tab[best].label, irq_tab[best].acc / secs, irq_tab[best].name);
+            }
+        }
+    }
+    memset(irq_blk.stat_acc, 0, sizeof irq_blk.stat_acc);
+    for (int k = 0; k < irq_tab_n; k++) irq_tab[k].acc = 0;
+    irq_blk.since = irq_now();
+    pthread_mutex_unlock(&LS);
+    if (print && s[0]) {
+        char cores[160] = "all cores"; size_t c = 0;
+        if (fc_mode > 0) for (int i = 0; i < LS_CPUS && c < sizeof cores; i++) if (fc_want >> i & 1) c += (size_t)snprintf(cores + c, sizeof cores - c, "%s%d", c ? ", " : "cores ", i);
+        fprintf(stderr, "native: interrupts on the game's %s, in the late frames / the others%s\n", cores, s);
+    }
+}
 static void *late_sampler(void *arg) {
     (void)arg;
     extern volatile double g_frame_last_ms; extern unsigned g_gsp_top_swaps; extern double g_gsp_frame_period_ms;
     KProcFiles pf = { 0, -1, -1 };
     LateTally frame; memset(&frame, 0, sizeof frame);
     unsigned swaps = g_gsp_top_swaps; double began = g_frame_last_ms;
+    /* (2.5.6) the interrupt counters this system lets an app read, and their readings at the last frame's end */
+    unsigned long long psi0 = 0, soft0[IRQ_SOFT] = { 0 }, v3[3];
+    irq_blk.psi = irq_pressure(&psi0); irq_blk.soft = irq_softirqs(soft0) > 0; irq_blk.stat = irq_stat(v3); irq_blk.irqs = irq_file("/proc/interrupts", (char[2]){ 0 }, 2) >= 0;
+    fprintf(stderr, "native: interrupt counters an app can read here: /proc/pressure/irq %s, /proc/softirqs %s, /proc/stat %s, /proc/interrupts %s\n",
+            irq_blk.psi ? "yes" : "no", irq_blk.soft ? "yes" : "no", irq_blk.stat ? "yes" : "no", irq_blk.irqs ? "yes" : "no");
+    irq_block_read(1);
+    unsigned ticks = 0;
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
     for (;;) {
         next.tv_nsec += 4000000;
@@ -295,12 +492,20 @@ static void *late_sampler(void *arg) {
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec > next.tv_sec + 1) next = now;   /* (the app was in the background) */
+        if (++ticks % 500 == 0) irq_block_read(0);   /* (every 2 s) */
         const unsigned sw = g_gsp_top_swaps;
         if (sw != swaps) {   /* a frame ended: its tally to the frames that missed their VBlank, or to the others */
             const double end = g_frame_last_ms, d = end - began, p = g_gsp_frame_period_ms;
+            unsigned long long psi1 = 0, soft1[IRQ_SOFT] = { 0 };   /* (2.5.6) this frame's interrupts */
+            const int psi_ok = irq_blk.psi && irq_pressure(&psi1), soft_ok = irq_blk.soft && irq_softirqs(soft1) > 0;
             if (sw == swaps + 1 && began > 0 && p > 0 && d > 0 && d <= p * 3.5) {   /* (as gsp.c frame_split: not loading) */
+                frame.frames = 1;
+                if (psi_ok && psi1 >= psi0) { frame.psi_us = (double)(psi1 - psi0); frame.psi_n = 1; }
+                if (soft_ok) { frame.soft_n = 1; for (int k = 0; k < IRQ_SOFT; k++) frame.soft[k] = soft1[k] >= soft0[k] ? (double)(soft1[k] - soft0[k]) : 0; }
                 pthread_mutex_lock(&LS); ls_merge(&ls_sum[d > p * 1.5], &frame); pthread_mutex_unlock(&LS);
             }
+            if (psi_ok) psi0 = psi1;
+            if (soft_ok) memcpy(soft0, soft1, sizeof soft0);
             memset(&frame, 0, sizeof frame); swaps = sw; began = end;
         }
         if (g_k_frame_at != K_AT_WORK) continue;
@@ -326,8 +531,7 @@ static void *late_sampler(void *arg) {
    all cores are alike. Set again every 120 frames: before Linux 6.2 a move between Android's cpusets (the app to the
    background and back) dropped a thread's own affinity. PWR_NO_FAST_CORES=1: any core; PWR_GAME_CPUS=6,7 (or 4-7): those.
    A plain mask and the system call, not glibc's cpu_set_t: the Android build includes volk.h before this file's
-   _GNU_SOURCE, so bionic's sched.h leaves out cpu_set_t and sched_setaffinity. */
-typedef unsigned long CoreMask;   /* bit c: core c (LS_CPUS of them at most) */
+   _GNU_SOURCE, so bionic's sched.h leaves out cpu_set_t and sched_setaffinity. (CoreMask, fc_want: above, irq_core) */
 static int cpu_list(const char *s, CoreMask *set, char *desc, size_t n) {
     *set = 0;
     int k = 0;
@@ -372,41 +576,77 @@ static int fast_cores(CoreMask *set, char *desc, size_t n) {
     }
     return k;
 }
-static void fast_cores_place(int tid) {
-    static int mode = -1, told;   /* mode: 0 any core, 1 the set below (guest threads take turns: one caller at a time) */
-    static CoreMask want;
-    if (mode < 0) {
-        char desc[200] = "";
-        const char *list = getenv("PWR_GAME_CPUS");
+static pthread_once_t fc_once = PTHREAD_ONCE_INIT;   /* fc_mode: 0 any core, 1 fc_want */
+static void fast_cores_init(void) {
+    char desc[200] = "";
+    const char *list = getenv("PWR_GAME_CPUS");
 #ifdef __ANDROID__
-        const int fast = 1;
+    const int fast = 1;
 #else
-        const int fast = getenv("PWR_FAST_CORES") != NULL;
+    const int fast = getenv("PWR_FAST_CORES") != NULL;
 #endif
-        if (getenv("PWR_NO_FAST_CORES")) { mode = 0; fprintf(stderr, "native: the game's thread on any core (PWR_NO_FAST_CORES)\n"); }
-        else if (list && *list) {
-            mode = cpu_list(list, &want, desc, sizeof desc) > 0;
-            fprintf(stderr, mode ? "native: the game's thread on cores %s (PWR_GAME_CPUS)\n" : "native: PWR_GAME_CPUS names no core: %s\n", mode ? desc : list);
-        } else if (fast) {
-            mode = fast_cores(&want, desc, sizeof desc) > 0;
-            fprintf(stderr, mode ? "native: the game's thread on the fastest cores, %s (#37; PWR_NO_FAST_CORES=1: any core)\n"
-                                 : "native: the game's thread on any core: %s\n", desc);
-        } else mode = 0;
-    }
-    if (mode <= 0) return;
-    if (syscall(SYS_sched_setaffinity, tid, sizeof want, &want) && !told) {
-        told = 1;
-        fprintf(stderr, "native: the game's thread left on any core: %s\n", strerror(errno));
+    if (getenv("PWR_NO_FAST_CORES")) { fc_mode = 0; fprintf(stderr, "native: the game's threads on any core (PWR_NO_FAST_CORES)\n"); }
+    else if (list && *list) {
+        fc_mode = cpu_list(list, &fc_want, desc, sizeof desc) > 0;
+        fprintf(stderr, fc_mode ? "native: the game's threads on cores %s (PWR_GAME_CPUS)\n" : "native: PWR_GAME_CPUS names no core: %s\n", fc_mode ? desc : list);
+    } else if (fast) {
+        fc_mode = fast_cores(&fc_want, desc, sizeof desc) > 0;
+        fprintf(stderr, fc_mode ? "native: the game's threads on the fastest cores, %s (#37; PWR_NO_FAST_CORES=1: any core)\n"
+                                : "native: the game's threads on any core: %s\n", desc);
     }
 }
+static void fast_cores_place(int tid) {
+    pthread_once(&fc_once, fast_cores_init);
+    if (fc_mode <= 0) return;
+    static int told;
+    if (syscall(SYS_sched_setaffinity, tid, sizeof fc_want, &fc_want) && errno != ESRCH && !__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "native: the game's threads left on any core: %s\n", strerror(errno));
+}
+/* (#37, 2.5.6) every guest thread's host thread, not only the frame thread's: they take turns with it (one at a time),
+   and 2.5.5's log from the S25+ had the late frames wait ~5.5 ms for their turn (~1.2 in the others) while the other
+   guest threads ran on the slower cores. Each is placed as it starts and again every 120 frames (frame_tid_note), and
+   leaves the table as its host thread ends (a key's destructor: ExitThread ends it with pthread_exit). On Android its
+   performance hints move to the game's own session (android.c). */
+#define GUEST_SLOTS 64
+static volatile int guest_tids[GUEST_SLOTS];
+static pthread_key_t guest_key; static pthread_once_t guest_once = PTHREAD_ONCE_INIT;
+static void guest_gone(void *slot) {
+    const int s = (int)(intptr_t)slot - 1;
+    if (s >= 0 && s < GUEST_SLOTS) __atomic_store_n(&guest_tids[s], 0, __ATOMIC_RELEASE);
+#ifdef __ANDROID__
+    { extern void msr_android_perf_guest(int begin); msr_android_perf_guest(0); }
 #endif
+}
+static void guest_key_make(void) { pthread_key_create(&guest_key, guest_gone); }
+static void guests_place(void) {
+    for (int s = 0; s < GUEST_SLOTS; s++) { const int tid = __atomic_load_n(&guest_tids[s], __ATOMIC_ACQUIRE); if (tid) fast_cores_place(tid); }
+}
+#endif
+/* (2.5.6) the calling host thread runs a guest thread (thread_main, thread_resume_main, main_thread) */
+static void guest_begin(void) {
+#ifdef __linux__
+    pthread_once(&guest_once, guest_key_make);
+    const int tid = (int)syscall(SYS_gettid);
+    for (int s = 0; s < GUEST_SLOTS; s++) {
+        int free_ = 0;
+        if (__atomic_compare_exchange_n(&guest_tids[s], &free_, tid, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            pthread_setspecific(guest_key, (void *)(intptr_t)(s + 1));
+            break;
+        }
+    }
+    fast_cores_place(tid);
+#ifdef __ANDROID__
+    { extern void msr_android_perf_guest(int begin); msr_android_perf_guest(1); }
+#endif
+#endif
+}
 static void frame_tid_note(void) {
 #ifdef __linux__
     static __thread int tid;
     static __thread unsigned placed;
     if (!tid) tid = (int)syscall(SYS_gettid);
     g_k_frame_tid = tid;
-    if (placed++ % 120 == 0) fast_cores_place(tid);   /* (#37, 2.5.5) */
+    if (placed++ % 120 == 0) guests_place();   /* (#37, 2.5.5; 2.5.6: every guest thread) */
     static int started;
     if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) && !__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) {
 #ifdef __ANDROID__
@@ -465,6 +705,9 @@ void k_late_line(int print, unsigned frames, const char *more) {
             if (t[m].w_other && at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, ", elsewhere %u", t[m].w_other);
             if (t[m].w[0].n && at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, ")");
         }
+        if (print && s[0]) fprintf(stderr, "native: the game's thread at its own work, sampled every 4 ms, %s\n", s);
+        s[0] = 0;
+        irq_line(t, print && t[1].frames);   /* (2.5.6) and the interrupts in those frames */
     }
 #endif
     if (print && s[0])
@@ -716,7 +959,7 @@ static int thread_body(KThread *t) {
 
 static void *thread_main(void *p) {
     ThreadStart s = *(ThreadStart *)p; free(p);
-    k_game_thread();
+    k_game_thread(); guest_begin();
     cur = s.t;
     k_trace("thread start entry=%08x arg=%08x sp=%08x", s.t->cpu.r[15], s.t->cpu.r[0], s.t->cpu.r[13]);
     if (thread_body(s.t)) { k_trace("thread returned"); thread_finish(s.t); }
@@ -724,7 +967,7 @@ static void *thread_main(void *p) {
 }
 static void *thread_resume_main(void *p) {   /* a thread of a loaded state that had no host thread here */
     KThread *t = p; cur = t;
-    k_game_thread();
+    k_game_thread(); guest_begin();
     if (thread_body(t)) thread_finish(t);
     return NULL;
 }
@@ -1275,7 +1518,7 @@ void k_init(void) {
 }
 
 typedef struct { uint32_t entry; volatile int done; int ret; } MainStart;
-static void *main_thread(void *p) { MainStart *m = p; k_game_thread(); m->ret = k_run_main(m->entry); m->done = 1; return NULL; }
+static void *main_thread(void *p) { MainStart *m = p; k_game_thread(); guest_begin(); m->ret = k_run_main(m->entry); m->done = 1; return NULL; }
 
 /* run the guest main thread on its own host thread (recompiled code nests deeply on the host stack) */
 volatile int *k_start_main(uint32_t entry) {

@@ -1077,19 +1077,31 @@ int main(int argc, char **argv) {
                asleep or waiting, kernel.c) and the GX worker, as the 2 s load line counts them, against 80% of the frame: the
                rest of it (waking the game at the VBlank, the presentation, the GX commands the game waits for) needs room
                too. A frame that missed its VBlank is reported whole, so the clock goes up. 2.5.0 reported ~10 ms against
-               16.7 at 60 FPS, and Android could lower the clock while one frame in seven still missed its VBlank. */
+               16.7 at 60 FPS, and Android could lower the clock while one frame in seven still missed its VBlank.
+               (2.5.6) Two sessions (android.c): the GX worker's time against 80% of the frame, and the game's thread's time
+               against 20% of it (PWR_PERF_HINT_GAME=0.35: another share) for the game's own threads on the fast cores. 2.5.5's
+               log (S25+, 60 FPS): the game's thread ~4.6 ms a frame with those cores at ~1.0 GHz of their 4.3, and the late
+               frames ~19 ms, ~4 of them its own work and ~5.5 the game's other threads' turns; against 3.3 ms Android raises
+               their clock until the work fits, so the time a frame loses finds more room. */
             extern volatile uint64_t g_k_frame_idle_ns; extern unsigned long long g_gx_busy_ns; extern unsigned g_gsp_top_swaps;
             static unsigned last_swaps; static double last_t; static uint64_t last_idle; static unsigned long long last_gx;
+            static double game_share = -1;
+            if (game_share < 0) {
+                const char *e = getenv("PWR_PERF_HINT_GAME"); game_share = e ? atof(e) : 0.2;
+                if (game_share < 0.05 || game_share > 1) game_share = 0.2;
+            }
             const unsigned swaps = g_gsp_top_swaps;
             if (swaps != last_swaps) {
                 const double t = now_s(); const uint64_t idle = g_k_frame_idle_ns; const unsigned long long gx = g_gx_busy_ns;
                 if (last_t > 0 && swaps - last_swaps == 1) {
                     const double period = 1.0 / g_fps;
-                    const double frame = t - last_t, game = frame - (double)(idle - last_idle) / 1e9, gx_s = (double)(gx - last_gx) / 1e9;
-                    double work = game > gx_s ? game : gx_s;
-                    if (work > frame) work = frame;
-                    if (frame > period * 1.5) work = frame;   /* (a VBlank missed) */
-                    msr_android_perf_frame((int64_t)(period * 0.8e9), work > 0 ? (int64_t)(work * 1e9) : 0);
+                    const double frame = t - last_t;
+                    double game = frame - (double)(idle - last_idle) / 1e9, gx_s = (double)(gx - last_gx) / 1e9;
+                    if (game > frame) game = frame;
+                    if (gx_s > frame) gx_s = frame;
+                    if (frame > period * 1.5) game = gx_s = frame;   /* (a VBlank missed) */
+                    msr_android_perf_frame(0, (int64_t)(period * 0.8e9), gx_s > 0 ? (int64_t)(gx_s * 1e9) : 0);
+                    msr_android_perf_frame(1, (int64_t)(period * game_share * 1e9), game > 0 ? (int64_t)(game * 1e9) : 0);
                 }
                 last_swaps = swaps; last_t = t; last_idle = idle; last_gx = gx;
             }
