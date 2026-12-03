@@ -22,6 +22,7 @@
 #endif
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <fcntl.h>
 #elif defined(__APPLE__)
 #include <pthread/qos.h>
 #endif
@@ -159,6 +160,28 @@ static uint64_t thread_cpu_ns(void) {
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return 0;
     g_k_cpu_clock_ok = 1;
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+/* (#37, 2.5.3; Linux and Android) why the frame thread was off the processor: its time ready for a core but not on one
+   (the run delay, /proc/thread-self/schedstat's second number) and its page faults that read storage (code or data the
+   system had dropped from memory), forced switches (another thread took its core) and voluntary ones (it blocked: a
+   lock, storage), getrusage RUSAGE_THREAD. Read at its frame limiter's sleep, once a frame (~1 us). 2.5.2's log from a
+   Galaxy S25+: in its late frames the game's thread ran the same game code as in the others, its processor time ~2 ms
+   more, and ~12 ms more off the processor. */
+volatile uint64_t g_k_frame_runq_ns, g_k_frame_majflt, g_k_frame_ivcsw, g_k_frame_vcsw;
+volatile int g_k_sched_ok;   /* 1: the run delay, 2: the counts */
+static void frame_sched_note(void) {
+#ifdef __linux__
+    static __thread int fd = -2;
+    if (fd == -2) fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
+    char b[96]; unsigned long long run, wait;
+    const ssize_t n = fd >= 0 ? pread(fd, b, sizeof b - 1, 0) : -1;
+    if (n > 0) { b[n] = 0; if (sscanf(b, "%llu %llu", &run, &wait) == 2) { g_k_frame_runq_ns = wait; g_k_sched_ok |= 1; } }
+    struct rusage u;
+    if (getrusage(RUSAGE_THREAD, &u) == 0) {
+        g_k_frame_majflt = (uint64_t)u.ru_majflt; g_k_frame_ivcsw = (uint64_t)u.ru_nivcsw; g_k_frame_vcsw = (uint64_t)u.ru_nvcsw;
+        g_k_sched_ok |= 2;
+    }
+#endif
 }
 static int kwait_until_(uint64_t deadline);
 static int kwait_until(uint64_t deadline) {   /* the frame thread's time in it: main.c's load line */
@@ -520,6 +543,16 @@ void k_game_thread(void) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #elif defined(__ANDROID__)
     { extern void msr_android_perf_thread(void); msr_android_perf_thread(); }   /* its performance hints (#37, android.c) */
+    /* (#37, 2.5.3) and Android's priority for urgent display work, above the app's other threads and other apps' ordinary
+       ones (nice -8; Android lets an app raise its own threads so): in 2.5.2's log the late frames' thread was off the
+       processor ~12 ms while it had work. Only one guest thread runs at a time; the GX thread is among these too. */
+    {
+        static int told;
+        const int r = setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -8);
+        if (!__atomic_fetch_add(&told, 1, __ATOMIC_RELAXED))
+            fprintf(stderr, "native: the game's threads at Android's urgent display priority (nice -8)%s\n",
+                    r == 0 ? "" : ": not allowed, left at 0");
+    }
 #endif
 }
 
@@ -644,7 +677,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         static int sleep_trace = -1; if (sleep_trace < 0) sleep_trace = getenv("PWR_TRACE_SLEEP") != NULL;
         if (sleep_trace) fprintf(stderr, "sleep: [k%d] t=%.4f ns=%lld lr=%08x\n", t ? t->index : -1, k_ticks() / 268111856.0, (long long)ns, c->r[14]);
         if (t && g_k_limiter_lr && c->r[14] == g_k_limiter_lr) g_k_frame_thread = t->index;   /* the load line's frame thread */
-        if (t && t->index == g_k_frame_thread) g_k_frame_cpu_ns = thread_cpu_ns();
+        if (t && t->index == g_k_frame_thread) { g_k_frame_cpu_ns = thread_cpu_ns(); if (c->r[14] == g_k_limiter_lr) frame_sched_note(); }
         const uint64_t s0 = now_ns();
         pthread_mutex_lock(&K); give_token(t); pthread_mutex_unlock(&K);   /* sleep(0) = yield; sched_point re-takes it */
         if (ns <= 0) sched_yield();
