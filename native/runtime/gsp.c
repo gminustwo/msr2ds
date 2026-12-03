@@ -63,39 +63,67 @@ volatile unsigned g_long_frame_end, g_long_frames;
    wait that the next frame counted). 2.5.2: the frame thread's processor time (kernel.c), the ARM11 cycles its game code
    ran (dispatch.cpp: more of the game's work, or the same on a slower processor) and its time in svcs; how many
    missed frames had the game's thread, or the GX commands, longer than a frame; and the longest missed frame of each
-   stats block in detail (gsp_missed_worst_line: its longest svc, where the GX commands' time went). */
+   stats block in detail (gsp_missed_worst_line: its longest svc, where the GX commands' time went). 2.5.4: its time
+   ready for a core, its page reads and its times put on a core read here at the swap (not at its limiter's sleep), and
+   its waits for the kernel's lock and the GSP's (FRAME_SPLIT, kernel.h). */
 double g_gsp_frame_period_ms;   /* main.c: the game's frame period */
 volatile uint64_t g_gsp_frame_gx_ns, g_gsp_vblank_late_ns;
 unsigned g_gsp_vblanks, g_gsp_vblanks_held;
-double g_frame_split[2][12]; unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
-static struct { double d, v[12], gx[7]; KFrameSvc s; int has; } worst;
+double g_frame_split[2][FRAME_SPLIT]; unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
+static struct { double d, v[FRAME_SPLIT], gx[7]; KFrameSvc s; int has; } worst;
 static int frame_thread_here(void) { extern int g_k_frame_thread; return g_k_frame_thread >= 0 && k_current_index() == g_k_frame_thread; }
+/* (#37, 2.5.4) The GSP's lock (G), as kernel.c's k_lock: the frame thread's waits for it (it takes it for each of its GSP
+   requests, while the main thread holds it to give the game its VBlank and the GX thread to take its commands) and who
+   held it meanwhile. 2.5.3 timed neither this lock's waits nor the kernel's. */
+static volatile int g_holder = -1 - K_HOST_OTHER;
+volatile uint64_t g_gsp_frame_glock_ns;
+static uint64_t gxs_now(void);
+static void g_lock(void) {
+    if (pthread_mutex_trylock(&G) == 0) { g_holder = k_who(); return; }
+    if (!frame_thread_here()) { pthread_mutex_lock(&G); g_holder = k_who(); return; }
+    const int h = g_holder, was = k_frame_at_set(K_AT_GLOCK);
+    const uint64_t w0 = gxs_now();
+    pthread_mutex_lock(&G);
+    const uint64_t d = gxs_now() - w0;
+    g_gsp_frame_glock_ns += d; k_lock_note(1, h, d);
+    g_holder = k_who();
+    g_k_frame_at = was;
+}
+/* (#37, 2.5.4) the frame thread's counters from /proc (Linux, Android; kernel.c k_frame_proc), read at each swap so that
+   each frame gets its own: 2.5.3 read them at its frame limiter's sleep, which a late frame skips */
+static KProcFiles frame_files = { 0, -1, -1 };
+volatile int g_k_sched_ok;
 static void frame_split(double now) {
     extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns, g_k_frame_token_ns, g_main_tick_late_ns, g_k_frame_cpu_ns, g_k_frame_svc_ns, g_k_frame_ticks;
+    extern volatile uint64_t g_k_frame_klock_ns;
     extern unsigned long long g_gx_busy_ns;
     extern unsigned long long g_prof_list_ns, g_prof_draw_ns, g_prof_tex_ns, g_prof_flush_ns, g_prof_hash_ns, g_prof_wb_ns, g_prof_fence_ns;
-    extern volatile uint64_t g_k_frame_runq_ns, g_k_frame_majflt, g_k_frame_ivcsw, g_k_frame_vcsw;
-    static uint64_t idle0, tok0, own0, late0, tick0, cpu0, svc0, arm0, rq0, mf0, iv0, vv0; static unsigned long long gx0, pr0[7]; static double t0;
+    static uint64_t idle0, tok0, own0, late0, tick0, cpu0, svc0, arm0, kl0, gl0; static unsigned long long gx0, pr0[7]; static double t0;
+    static KFrameProc fp0; static int fp0_ok;
     static int who0 = -1;
-    const uint64_t rq = g_k_frame_runq_ns, mf = g_k_frame_majflt, iv = g_k_frame_ivcsw, vv = g_k_frame_vcsw;
+    KFrameProc fp; const int fp_ok = k_frame_proc(&frame_files, &fp);
+    if (fp_ok) g_k_sched_ok = 1;
     const uint64_t idle = g_k_frame_idle_ns, tok = g_k_frame_token_ns, own = g_gsp_frame_gx_ns, late = g_gsp_vblank_late_ns, tick = g_main_tick_late_ns;
-    const uint64_t cpu = g_k_frame_cpu_ns, svc = g_k_frame_svc_ns, arm = g_k_frame_ticks;
+    const uint64_t cpu = g_k_frame_cpu_ns, svc = g_k_frame_svc_ns, arm = g_k_frame_ticks, kl = g_k_frame_klock_ns, gl = g_gsp_frame_glock_ns;
     const unsigned long long gx = g_gx_busy_ns;
     const unsigned long long pr[7] = { g_prof_list_ns, g_prof_draw_ns, g_prof_tex_ns, g_prof_flush_ns, g_prof_hash_ns, g_prof_wb_ns, g_prof_fence_ns };
     const double d = now - t0, p = g_gsp_frame_period_ms, waits = (double)(idle - idle0) / 1e6;
     /* the processor time: none for the first reading (from 0) or when the frame thread changed (another thread's clock);
-       Windows counts it in steps of ~16 ms, so one frame may get a step or nothing, the average holding */
-    const double cpu_ms = cpu0 && cpu >= cpu0 && g_k_frame_thread == who0 ? (double)(cpu - cpu0) / 1e6 : 0;
+       Windows counts it in steps of ~16 ms, so one frame may get a step or nothing, the average holding. With /proc, its
+       run time there, read at the swap like the frame's length. */
+    const int same = g_k_frame_thread == who0;   /* (its counters, not another thread's) */
+    const int procs = same && fp_ok && fp0_ok && fp.run_ns >= fp0.run_ns && fp.delay_ns >= fp0.delay_ns;
+    const double cpu_ms = procs ? (double)(fp.run_ns - fp0.run_ns) / 1e6 : cpu0 && cpu >= cpu0 && same ? (double)(cpu - cpu0) / 1e6 : 0;
     if (t0 > 0 && g_k_frame_thread >= 0 && p > 0 && d <= p * 3.5 && idle >= idle0 && waits <= d + p) {
         const int missed = d > p * 1.5;
-        const int same = g_k_frame_thread == who0;   /* (its counters, not another thread's) */
-        const double v[12] = { d - waits, (double)(tok - tok0) / 1e6, (double)(own - own0) / 1e6, (double)(gx - gx0) / 1e6,
+        const double v[FRAME_SPLIT] = { d - waits, (double)(tok - tok0) / 1e6, (double)(own - own0) / 1e6, (double)(gx - gx0) / 1e6,
                                (double)(late - late0 + tick - tick0) / 1e6, cpu_ms, (double)(svc - svc0) / 1e6,
-                               same ? (double)(arm - arm0) / 1e6 : 0, same && rq >= rq0 ? (double)(rq - rq0) / 1e6 : 0,
-                               same && mf >= mf0 ? (double)(mf - mf0) : 0, same && iv >= iv0 ? (double)(iv - iv0) : 0,
-                               same && vv >= vv0 ? (double)(vv - vv0) : 0 };
+                               same ? (double)(arm - arm0) / 1e6 : 0, procs ? (double)(fp.delay_ns - fp0.delay_ns) / 1e6 : 0,
+                               procs && fp.majflt >= fp0.majflt ? (double)(fp.majflt - fp0.majflt) : 0,
+                               procs && fp.slices >= fp0.slices ? (double)(fp.slices - fp0.slices) : 0,
+                               same && kl >= kl0 ? (double)(kl - kl0) / 1e6 : 0, same && gl >= gl0 ? (double)(gl - gl0) / 1e6 : 0 };
         double *f = g_frame_split[missed];
-        for (int i = 0; i < 12; i++) f[i] += v[i];
+        for (int i = 0; i < FRAME_SPLIT; i++) f[i] += v[i];
         g_frame_split_n[missed]++;
         if (missed) {
             if (v[0] > p) g_frame_missed_game++;
@@ -110,7 +138,7 @@ static void frame_split(double now) {
         }
     }
     t0 = now; idle0 = idle; tok0 = tok; own0 = own; late0 = late; tick0 = tick; gx0 = gx; cpu0 = cpu; svc0 = svc; arm0 = arm; who0 = g_k_frame_thread;
-    rq0 = rq; mf0 = mf; iv0 = iv; vv0 = vv;
+    kl0 = kl; gl0 = gl; fp0 = fp; fp0_ok = fp_ok;
     memcpy(pr0, pr, sizeof pr);
 }
 /* main.c, after its missed-VBlank line: the longest missed frame since the last call */
@@ -127,10 +155,10 @@ void gsp_missed_worst_line(void) {
     extern volatile int g_k_cpu_clock_ok, g_k_sched_ok;
     if (!worst.has) return;
     char cpu[24], s[112] = "", g[160] = "", off[160] = "";
-    if (g_k_sched_ok == 3)
-        snprintf(off, sizeof off, ", ready but off the processor %.1f, pages read from storage %.0f, its core taken %.0f and blocked %.0f times",
-                 worst.v[8], worst.v[9], worst.v[10], worst.v[11]);
-    if (g_k_cpu_clock_ok) snprintf(cpu, sizeof cpu, "%.1f", worst.v[5]); else snprintf(cpu, sizeof cpu, "?");
+    if (g_k_sched_ok)
+        snprintf(off, sizeof off, ", ready but off the processor %.1f, pages read from storage %.0f, put on a core %.0f times",
+                 worst.v[8], worst.v[9], worst.v[10]);
+    if (g_k_cpu_clock_ok || g_k_sched_ok) snprintf(cpu, sizeof cpu, "%.1f", worst.v[5]); else snprintf(cpu, sizeof cpu, "?");
     if (worst.s.ns) {
         const char *n = svc_name(worst.s.num);
         if (worst.s.num == 0x32 && worst.s.ipc) snprintf(s, sizeof s, " (the longest: a request to %s, command %08x, from %08x, %.1f ms)", worst.s.ipc, worst.s.cmd, worst.s.lr, worst.s.ns / 1e6);
@@ -141,8 +169,9 @@ void gsp_missed_worst_line(void) {
         snprintf(g, sizeof g, " (command lists %.1f: drawing %.1f, of it textures %.1f; submitting %.1f; hashing %.1f, write-backs %.1f, waits for the GPU %.1f)",
                  worst.gx[0], worst.gx[1], worst.gx[2], worst.gx[3], worst.gx[4], worst.gx[5], worst.gx[6]);
     fprintf(stderr, "native: the longest of them, %.1f ms: the game's thread at work %.1f ms (on the processor %s%s, the game's code %.2f million "
-            "cycles, waiting for its turn %.1f, in svcs %.1f%s, its GX commands and its waits for the GX thread %.1f), GX commands %.1f ms%s, "
-            "the VBlank late %.1f ms\n", worst.d, worst.v[0], cpu, off, worst.v[7], worst.v[1], worst.v[6], s, worst.v[2], worst.v[3], g, worst.v[4]);
+            "cycles, waiting for its turn %.1f, for the kernel's lock %.1f, for the GSP's lock %.1f, in svcs %.1f%s, its GX commands and its waits "
+            "for the GX thread %.1f), GX commands %.1f ms%s, the VBlank late %.1f ms\n", worst.d, worst.v[0], cpu, off, worst.v[7], worst.v[1],
+            worst.v[11], worst.v[12], worst.v[6], s, worst.v[2], worst.v[3], g, worst.v[4]);
     worst.has = 0;
 }
 static void frame_time_note(void) {
@@ -262,7 +291,7 @@ static uint64_t gxl_trig, gxl_end, gxl_ts, gxl_tsn, gxl_et, gxl_etn;
 void gsp_stats(void) {
     static int on = -1; if (on < 0) on = getenv("PWR_GX_STATS") != NULL;
     if (!on) return;
-    pthread_mutex_lock(&G);
+    g_lock();
     fprintf(stderr, "gx: vblanks %llu, held %llu (delivered late %llu);", (unsigned long long)gxs_vb, (unsigned long long)gxs_held, (unsigned long long)gxs_late);
     for (int i = 1; i < 6; i++) if (gxs_n[i]) fprintf(stderr, " %02x: %llu x %.2f ms", i, (unsigned long long)gxs_n[i], gxs_ns[i] / 1e6 / gxs_n[i]);
     fprintf(stderr, "; trigger->start %llu x %.3f ms, irq->trigger %llu x %.3f ms\n", (unsigned long long)gxl_tsn, gxl_tsn ? gxl_ts / 1e6 / gxl_tsn : 0.,
@@ -281,7 +310,7 @@ void gsp_stats(void) {
         fprintf(stderr, "gx: GPU waits per frame: textures/targets %.2f, GX commands %.2f, set reuse %.2f + %.2f ms\n", (g_prof_wait_why[0] - l[0]) / 1e6 / fr,
                 (g_prof_wait_why[1] - l[1]) / 1e6 / fr, (g_prof_wait_why[2] - l[2]) / 1e6 / fr, (g_prof_wait_why[4] - l[4]) / 1e6 / fr);
         memcpy(l, g_prof_wait_why, sizeof l); } }
-    { extern void k_stats(void); pthread_mutex_unlock(&G); k_stats(); pthread_mutex_lock(&G); }
+    { extern void k_stats(void); pthread_mutex_unlock(&G); k_stats(); g_lock(); }
     memset(gxs_ns, 0, sizeof gxs_ns); memset(gxs_n, 0, sizeof gxs_n); gxs_held = gxs_late = gxs_vb = 0;
     pthread_mutex_unlock(&G);
 }
@@ -298,6 +327,23 @@ static void deliver_vblank(void) {   /* under G */
     push_irq(GSP_IRQ_VBLANK_TOP); push_irq(GSP_IRQ_VBLANK_BOTTOM);
 }
 
+/* (#37, 2.5.4) how long the main thread held the GSP's lock at each VBlank (below: the VBlank given, the render targets
+   landed), behind which the frame thread waited for it (on a PC 98-100% of its waits for that lock) */
+static uint64_t vb_hold_ns, vb_land_ns, vb_hold_max_ns; static unsigned vb_holds;
+static void vb_hold_note(uint64_t h0, uint64_t land) {
+    const uint64_t d = gxs_now() - h0;
+    vb_hold_ns += d; vb_land_ns += land; vb_holds++;
+    if (d > vb_hold_max_ns) vb_hold_max_ns = d;
+}
+void gsp_vblank_hold_text(char *out, size_t n) {   /* (main.c's lock line) since the last call */
+    g_lock();
+    if (vb_holds) snprintf(out, n, "; the main thread held it at the VBlanks %.2f ms each (landing render targets %.2f), the longest %.1f ms",
+                           vb_hold_ns / 1e6 / vb_holds, vb_land_ns / 1e6 / vb_holds, vb_hold_max_ns / 1e6);
+    else if (n) out[0] = 0;
+    vb_hold_ns = vb_land_ns = vb_hold_max_ns = 0; vb_holds = 0;
+    pthread_mutex_unlock(&G);
+}
+
 void gsp_vblank(void) {
     {   /* PWR_TRACE_WINDOW=<start s>,<length s>: PWR_TRACE output only in that window (counted in 60 Hz VBlanks) */
         extern int g_trace; static long n, a = -2, b;
@@ -305,7 +351,8 @@ void gsp_vblank(void) {
                        b = a + (long)((c ? atof(c + 1) : 1) * 60); } }
         if (a >= 0) { n++; if (n == a) { g_trace = 1; fprintf(stderr, "pwr: trace window opens\n"); } if (n == b) { g_trace = 0; fprintf(stderr, "pwr: trace window closes\n"); } }
     }
-    pthread_mutex_lock(&G);
+    g_lock();
+    const uint64_t h0 = gxs_now();
     {   /* The GPU of a 3DS keeps up with the game; the host worker may not, and the game then runs several frames ahead of
            it and reuses vertex/texture memory the worker has not read yet (garbled text and sky, wrong frames). Hold the
            tick back while more than PWR_GX_MAXLAG commands are queued or running (0: never), so the game paces to the GPU. */
@@ -316,21 +363,31 @@ void gsp_vblank(void) {
         if (maxlag > 0 && lag > maxlag) {
             GXT("vblank held (lag %d)\n", lag); vblank_held = 1; gxs_held++; g_gsp_vblanks_held++;
             if (!vblank_held_at) vblank_held_at = gxs_now();
+            vb_hold_note(h0, 0);
             pthread_mutex_unlock(&G); return;
         }
     }
     GXT("vblank\n");
-    deliver_vblank();
+    /* (#37, 2.5.4) the render targets land before the VBlank wakes the game's threads, not after: woken first, the game's
+       frame thread asked for this lock at once and waited out the landing (a PC: 0.27 ms of the main thread's 0.29 ms
+       hold, every frame; a phone's landing takes longer), and a woken thread could read a target that had not landed.
+       PWR_LAND_AFTER_VBLANK=1: after, as before. */
+    static int after = -1; if (after < 0) after = getenv("PWR_LAND_AFTER_VBLANK") != NULL;
+    if (after) deliver_vblank();
     {   /* render targets' downloads still on their way land once a frame, while the worker is idle (the game's own code could
            read a target; on a 3DS the GPU has written it long before). PWR_VK_NO_VBLANK_WB=1: not here */
         static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_VBLANK_WB") != NULL;
+        const uint64_t l0 = gxs_now();
         if (!off && !gx_busy) pica_vk_sync_ready();   /* never waits for the GPU */
+        const uint64_t land = gxs_now() - l0;
+        if (!after) deliver_vblank();
+        vb_hold_note(h0, land);
     }
     pthread_mutex_unlock(&G);
 }
 
 int gsp_screens(ScreenSource *top, ScreenSource *bottom) {
-    pthread_mutex_lock(&G);
+    g_lock();
     if (screen_from_regs) { screen_from_lcd_regs(0); screen_from_lcd_regs(1); }
     *top = screens[0]; *bottom = screens[1]; pthread_mutex_unlock(&G);
     return top->valid || bottom->valid;
@@ -476,26 +533,28 @@ void gsp_gx_enqueue_hook(CPU *c) {   /* r0 -> pointer to the queue header, r1 = 
         extern void k_wait_outside_begin(const char *what), k_wait_outside_end(void);
         k_wait_outside_begin("waiting for room in the GX command queue (the GX thread behind)");   /* the game's other threads run meanwhile */
         const uint64_t own0 = frame_thread_here() ? gxs_now() : 0;
-        pthread_mutex_lock(&G);
+        const int was = own0 ? k_frame_at_set(K_AT_GX) : 0;
+        g_lock();
         for (int tries = 0; rd8(q + 1) >= 15 && tries < 10; tries++) {
             if (!gx_busy) { gx_pending = 1; pthread_cond_signal(&gx_wake); }
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-            pthread_cond_timedwait(&gx_idle, &G, &ts);
+            pthread_cond_timedwait(&gx_idle, &G, &ts); g_holder = k_who();
         }
         if (own0) g_gsp_frame_gx_ns += gxs_now() - own0;
         pthread_mutex_unlock(&G);
         k_wait_outside_end();
+        if (own0) g_k_frame_at = was;
     }
     if (off || rd8(cmd) != 0x01) return;
     uint32_t h = __atomic_load_n(hdr(q), __ATOMIC_SEQ_CST), first = h & 0xff, count = (h >> 8) & 0xff;
     if (count >= 15) return;   /* still full: the enqueue fails and the game calls it again */
-    pthread_mutex_lock(&G);
+    g_lock();
     int t = shmem && shmem->addr && q >= sh() + 0x800u ? (int)((q - sh() - 0x800u) / 0x200u) : -1;
     pthread_mutex_unlock(&G);
     if (t < 0 || t >= MAX_GSP_QUEUES) return;
     uint32_t slot = (first + count) % 15, va = rd32(cmd + 4), size = rd32(cmd + 8);
     uint8_t *d = malloc(size ? size : 1); memcpy(d, g_mem + va, size);
-    pthread_mutex_lock(&G);
+    g_lock();
     if (snaps[t][slot].data) { free(snaps[t][slot].data); snap_n--; }   /* an enqueue that failed, or a command never taken */
     snaps[t][slot].va = va; snaps[t][slot].size = size; snaps[t][slot].data = d; snap_n++;
     pthread_mutex_unlock(&G);
@@ -506,7 +565,7 @@ void gsp_gx_enqueue_hook(CPU *c) {   /* r0 -> pointer to the queue header, r1 = 
     /* PWR_GX_ENQ_MAX=<bytes>: only for lists up to that size (default 0x4000; ENQ_LAG default 0, -1 = off) */
     static uint32_t enq_max = 0xfffffffeu; if (enq_max == 0xfffffffeu) { const char *e = getenv("PWR_GX_ENQ_MAX"); enq_max = e ? (uint32_t)strtoul(e, NULL, 0) : 0x4000u; }
     for (int tries = 0; enq_lag >= 0 && size <= enq_max && tries < 400; tries++) {
-        pthread_mutex_lock(&G);
+        g_lock();
         int lag = gx_busy;
         for (int t = 0; shmem && shmem->addr && t < nthreads; t++) lag += rd8(sh() + 0x801u + 0x200u * (uint32_t)t);
         pthread_mutex_unlock(&G);
@@ -676,8 +735,9 @@ static void gx_done(const uint32_t *w, uint64_t t0, const int irqs[2]) {
 static void *gx_worker(void *arg) {
     (void)arg;
     k_game_thread();
+    k_name_host_thread(K_HOST_GX);
     { const char *e = getenv("PWR_GX_SPIN_US"); if (e) spin_ns = (uint64_t)atoi(e) * 1000u; }
-    pthread_mutex_lock(&G);
+    g_lock();
     for (;;) {
         uint32_t w[8]; int qs[2];
         for (;;) {   /* gx_busy: TriggerCmdReqQueue runs commands itself (gx_inline) */
@@ -687,10 +747,10 @@ static void *gx_worker(void *arg) {
                0.15-0.35 ms to run when the PC is lightly loaded (60 FPS): look again for a while before sleeping */
             if (spin_until) {
                 uint64_t n = gxs_now();
-                if (n < spin_until) { pthread_mutex_unlock(&G); sched_yield(); pthread_mutex_lock(&G); continue; }
+                if (n < spin_until) { pthread_mutex_unlock(&G); sched_yield(); g_lock(); continue; }
                 spin_until = 0;
             }
-            pthread_cond_wait(&gx_wake, &G);
+            pthread_cond_wait(&gx_wake, &G); g_holder = k_who();
         }
         gx_busy = 1;
         uint64_t gxs_t0 = gxs_now();
@@ -700,7 +760,7 @@ static void *gx_worker(void *arg) {
         stage_set(STAGE_GX, (w[0] & 0xff) == 0x01 ? "running a PICA command list" : "running a GX command (copy, fill, transfer)");
         int irqs[2]; gx_exec(w, snap, irqs);
         stage_set(STAGE_GX, NULL);
-        pthread_mutex_lock(&G);
+        g_lock();
         gx_busy = 0; pthread_cond_broadcast(&gx_idle);
         gx_done(w, gxs_t0, irqs);
         gxl_end = gxs_now();
@@ -718,23 +778,24 @@ static void gx_inline(void) {
     uint32_t w[8];
     int qs[2];
     const uint64_t own0 = frame_thread_here() ? gxs_now() : 0;
+    const int was = own0 ? k_frame_at_set(K_AT_GX) : 0;
     while (pop_gx(w, qs)) {
         uint64_t t0 = gxs_now();
         uint8_t *snap = (w[0] & 0xff) == 0x01 ? take_snapshot(qs[0], qs[1], w[1], w[2]) : NULL;
         pthread_mutex_unlock(&G);
         int irqs[2]; gx_exec(w, snap, irqs);
-        pthread_mutex_lock(&G);
+        g_lock();
         gx_done(w, t0, irqs);
     }
     gx_busy = 0; pthread_cond_broadcast(&gx_idle);
     gxl_end = gxs_now();
-    if (own0) g_gsp_frame_gx_ns += gxl_end - own0;
+    if (own0) { g_gsp_frame_gx_ns += gxl_end - own0; g_k_frame_at = was; }
 }
 
 void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
     (void)t; (void)s;
     uint32_t id = cmd[0] >> 16;
-    pthread_mutex_lock(&G);
+    g_lock();
     switch (id) {
     case 0x01: case 0x02: {   /* WriteHWRegs(offset, size, data) / WriteHWRegsWithMask(offset, size, data, mask) */
         uint32_t off = cmd[1], size = cmd[2], data = cmd[4], mask = id == 2 ? cmd[6] : 0;
@@ -809,24 +870,26 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
                 if (here) gx_inline();
                 int outside = 0;
                 const uint64_t own0 = !here && frame_thread_here() ? gxs_now() : 0;
+                const int was_at = own0 ? k_frame_at_set(K_AT_GX) : 0;
                 for (int tries = 0; !here && tries < 400; tries++) {   /* at most ~2 s */
                     int lag = gx_busy || gx_pending;
                     for (int q = 0; q < nthreads; q++) lag += rd8(sh() + 0x801u + 0x200u * (uint32_t)q);
                     if (!lag) break;
                     if (tries == 1 && !holds && k_current_index() >= 0) {   /* (without G, as for room in the queue: taking the token back can wait, and its holder may need G) */
                         outside = 1;
-                        pthread_mutex_unlock(&G); k_wait_outside_begin("waiting for the GX thread to finish small command lists"); pthread_mutex_lock(&G);
+                        pthread_mutex_unlock(&G); k_wait_outside_begin("waiting for the GX thread to finish small command lists"); g_lock();
                         continue;
                     }
                     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += tries ? 5000000 : 100000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-                    pthread_cond_timedwait(&gx_idle, &G, &ts);
+                    pthread_cond_timedwait(&gx_idle, &G, &ts); g_holder = k_who();
                 }
                 if (own0) g_gsp_frame_gx_ns += gxs_now() - own0;
                 if (--irq_hold == 0) {
                     for (int i = 0; i < nheld; i++) push_irq_now(held[i]);
                     nheld = 0;
                 }
-                if (outside) { pthread_mutex_unlock(&G); k_wait_outside_end(); pthread_mutex_lock(&G); }
+                if (outside) { pthread_mutex_unlock(&G); k_wait_outside_end(); g_lock(); }
+                if (own0) g_k_frame_at = was_at;
             }
         }
         cmd[0] = HDR(0xC, 1, 0); cmd[1] = RES_OK; break;
@@ -860,14 +923,14 @@ void gsp_hang_report(void) {
 /* the worker idle and nothing queued (the game's threads are frozen: nothing new comes); G stays held until gsp_release,
    also when it returns -1 (timed out) */
 int gsp_quiesce(int timeout_ms) {
-    pthread_mutex_lock(&G);
+    g_lock();
     for (int i = 0; i < timeout_ms; i++) {
         int lag = gx_busy || gx_pending;
         for (int q = 0; shmem && shmem->addr && q < nthreads; q++) lag += rd8(sh() + 0x801u + 0x200u * (uint32_t)q);
         if (!lag && !irq_hold) { pica_vk_sync_all(); return 0; }   /* render targets' bytes all in guest memory */
         if (!gx_busy && lag) { gx_pending = 1; pthread_cond_signal(&gx_wake); }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&gx_idle, &G, &ts);
+        pthread_cond_timedwait(&gx_idle, &G, &ts); g_holder = k_who();
     }
     return -1;   /* G held all the same */
 }
