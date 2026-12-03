@@ -151,10 +151,19 @@ static uint64_t frame_stamp_ns(const CPU *c, uint64_t now) {
    own condition variable (KC only for a caller that is not one) */
 static void give_token(KThread *self);
 void k_ev(int code, uint32_t a, uint32_t b);
-extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns, g_k_frame_token_ns;
+extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns, g_k_frame_token_ns, g_k_frame_cpu_ns;
+extern volatile int g_k_cpu_clock_ok;
+/* (#37) this thread's processor time (0 where the system has no such clock) */
+static uint64_t thread_cpu_ns(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return 0;
+    g_k_cpu_clock_ok = 1;
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
 static int kwait_until_(uint64_t deadline);
 static int kwait_until(uint64_t deadline) {   /* the frame thread's time in it: main.c's load line */
     if (!cur || cur->index != g_k_frame_thread) return kwait_until_(deadline);
+    g_k_frame_cpu_ns = thread_cpu_ns();
     const uint64_t w0 = now_ns(); const int r = kwait_until_(deadline);
     g_k_frame_idle_ns += now_ns() - w0;
     return r;
@@ -434,6 +443,26 @@ uint32_t g_k_limiter_lr;
 int g_k_frame_thread = -1;
 volatile uint64_t g_k_frame_idle_ns;
 volatile uint64_t g_k_frame_token_ns;   /* its waits for the run token (within its work) */
+/* (#37) its processor time as it last began to wait or sleep (its work less this: the host stopped it, as when another
+   program or thread had its core, it waited for a lock, or memory came back from storage), and its time in svcs less
+   their waits, the run token and its own GX commands (file reads, the services' work), with the longest such svc of each
+   game frame (by the parity of the top screen's swaps: gsp.c reads the frame that just ended while this one fills) */
+volatile uint64_t g_k_frame_cpu_ns, g_k_frame_svc_ns;
+volatile int g_k_cpu_clock_ok;
+KFrameSvc g_k_frame_svc_max[2];
+/* (#37) the ARM11 cycles the frame thread's game code ran (dispatch.cpp, each slice and before each svc): a slow frame
+   with as many as the others ran as much of the game's code, on a slower or busier processor */
+volatile uint64_t g_k_frame_ticks;
+void k_ticks_note(uint64_t ticks) { if (ticks && cur && cur->index == g_k_frame_thread) g_k_frame_ticks += ticks; }
+static void frame_svc_note(const KThread *t, uint32_t num, uint64_t span, uint64_t i0, uint64_t k0, uint64_t x0) {
+    extern volatile uint64_t g_gsp_frame_gx_ns; extern unsigned g_gsp_top_swaps;
+    const uint64_t other = (g_k_frame_idle_ns - i0) + (g_k_frame_token_ns - k0) + (g_gsp_frame_gx_ns - x0);
+    const uint64_t ns = span > other ? span - other : 0;
+    g_k_frame_svc_ns += ns;
+    const unsigned f = g_gsp_top_swaps; KFrameSvc *m = &g_k_frame_svc_max[f & 1];
+    if (m->frame != f) { m->ns = 0; m->frame = f; }
+    if (ns > m->ns) { m->num = num; m->cmd = t->svc_cmd; m->lr = t->svc_lr; m->ipc = t->svc_ipc; m->ns = ns; }
+}
 static volatile int power_saving;
 void k_set_power_saving(int on) { power_saving = on != 0; }
 int k_power_saving(void) { return power_saving; }
@@ -505,7 +534,11 @@ void rt_svc(CPU *c, uint32_t num, uint32_t pc) {
              if (num == 0x32) { KObject *o = k_obj(c->r[0]); t->svc_ipc = o && o->svc ? o->svc->name : NULL; }
              t->in_svc = 1; }
     k_ev(1, num, c->r[14]);
+    const int frame = t && t->index == g_k_frame_thread;
+    uint64_t s0 = 0, i0 = 0, k0 = 0, x0 = 0;
+    if (frame) { extern volatile uint64_t g_gsp_frame_gx_ns; s0 = now_ns(); i0 = g_k_frame_idle_ns; k0 = g_k_frame_token_ns; x0 = g_gsp_frame_gx_ns; }
     svc_body(c, num, pc);
+    if (frame && t->index == g_k_frame_thread) frame_svc_note(t, num, now_ns() - s0, i0, k0, x0);
     if (t) t->in_svc = 0;
     k_ev(2, num, 0);
     sched_point(cur);
@@ -611,6 +644,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         static int sleep_trace = -1; if (sleep_trace < 0) sleep_trace = getenv("PWR_TRACE_SLEEP") != NULL;
         if (sleep_trace) fprintf(stderr, "sleep: [k%d] t=%.4f ns=%lld lr=%08x\n", t ? t->index : -1, k_ticks() / 268111856.0, (long long)ns, c->r[14]);
         if (t && g_k_limiter_lr && c->r[14] == g_k_limiter_lr) g_k_frame_thread = t->index;   /* the load line's frame thread */
+        if (t && t->index == g_k_frame_thread) g_k_frame_cpu_ns = thread_cpu_ns();
         const uint64_t s0 = now_ns();
         pthread_mutex_lock(&K); give_token(t); pthread_mutex_unlock(&K);   /* sleep(0) = yield; sched_point re-takes it */
         if (ns <= 0) sched_yield();

@@ -8,6 +8,7 @@
 #include "runtime.h"
 #include "dump.h"
 #include "msr/msr.h"
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 void msr_romfs_note_read(uint64_t offset, uint64_t length);   /* msr/layered_fs.cpp: the log's "where:" lines (the packages read) */
@@ -180,20 +181,39 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
 }
 
+/* (#37) A file read lets the game's other threads run meanwhile, as on a 3DS, where the thread asking waits for the FS
+   process while the others go on. The music streams' threads read ~16 KB a few times a second each, and while they held
+   the run token every thread waited, the frame thread too, for as long as the storage took (a phone's shared storage,
+   FUSE: the game file and the game mods there). One read at a time (layered_fs.cpp notes a failure in globals). A save
+   state taken meanwhile has the reader in its svc, issued again on load (kernel.c); a load waits for it to come back.
+   PWR_FS_READ_HOLDS=1: the token kept, as before. */
+static pthread_mutex_t read_lock = PTHREAD_MUTEX_INITIALIZER;
+static int read_begin(void) {
+    extern void k_wait_outside_begin(const char *what);
+    static int holds = -1; if (holds < 0) holds = getenv("PWR_FS_READ_HOLDS") != NULL;
+    const int outside = !holds && k_current();
+    if (outside) k_wait_outside_begin("reading a file");
+    pthread_mutex_lock(&read_lock);
+    return outside;
+}
+static void read_end(int outside) {
+    extern void k_wait_outside_end(void);
+    pthread_mutex_unlock(&read_lock);
+    if (outside) k_wait_outside_end();
+}
+
 static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
     (void)t; FsFile *ff = s->svc_state; uint32_t id = cmd[0] >> 16;
     switch (id) {
     case 0x802: {   /* Read(offset u64, size, buffer) -> bytes read */
         uint64_t off = cmd[1] | ((uint64_t)cmd[2] << 32); uint32_t size = cmd[3], buf = cmd[5];
+        const int outside = read_begin();
+        size_t n;
         if (ff->romfs && msr_romfs_layered()) {   /* rebuilt with the game mods' files (msr/layered_fs.cpp) */
             rt_mem_commit(buf, size);
-            size_t n = msr_romfs_read(off, size, g_mem + buf);
+            n = msr_romfs_read(off, size, g_mem + buf);
             msr_romfs_note_read(off, n);
-            rt_mem_written(buf, buf + (uint32_t)n);   /* (the GPU sees what a read puts there: runtime.c) */
-            cmd[0] = HDR(0x802, 2, 2); cmd[1] = RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xC; cmd[4] = buf; return;
-        }
-        size_t n;
-        if (ff->romfs) {   /* the image inside the game file (a compressed one too: dump.c): no reads past its end */
+        } else if (ff->romfs) {   /* the image inside the game file (a compressed one too: dump.c): no reads past its end */
             if (off > g_romfs_size) off = g_romfs_size;
             if (size > g_romfs_size - off) size = (uint32_t)(g_romfs_size - off);
             rt_mem_commit(buf, size);
@@ -206,6 +226,7 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
             n = fread(g_mem + buf, 1, size, ff->f);
         }
         rt_mem_written(buf, buf + (uint32_t)n);   /* (the GPU sees what a read puts there: runtime.c) */
+        read_end(outside);
         cmd[0] = HDR(0x802, 2, 2); cmd[1] = RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xC; cmd[4] = buf; return;
     }
     case 0x803: {   /* Write(offset u64, size, flush, buffer) -> bytes written */
