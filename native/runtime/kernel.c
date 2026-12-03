@@ -163,13 +163,22 @@ int k_frame_proc(KProcFiles *f, KFrameProc *p) {
     if (n <= 0) return 0;
     b[n] = 0;
     if (sscanf(b, "%llu %llu %llu", &run, &delay, &slices) != 3) return 0;
-    p->run_ns = run; p->delay_ns = delay; p->slices = slices; p->majflt = 0; p->state = '?';
+    p->run_ns = run; p->delay_ns = delay; p->slices = slices; p->majflt = 0; p->state = '?'; p->cpu = -1;
     n = f->stat >= 0 ? pread(f->stat, b, sizeof b - 1, 0) : -1;
     if (n > 0) {
         b[n] = 0;
         const char *e = strrchr(b, ')');   /* (after the thread's name, which may hold spaces) */
         unsigned long long mf; char st;
         if (e && sscanf(e + 1, " %c %*d %*d %*d %*d %*d %*u %*u %*u %llu", &st, &mf) == 2) { p->state = st; p->majflt = mf; }
+        if (e) {   /* (#37, 2.5.5) the core it last ran on: field 39 (its state is field 3, the first after the name) */
+            const char *q = e + 1; int field = 2;
+            while (*q) {
+                while (*q == ' ') q++;
+                if (!*q || ++field == 39) break;
+                while (*q && *q != ' ') q++;
+            }
+            if (field == 39 && *q >= '0' && *q <= '9') p->cpu = atoi(q);
+        }
     }
     return 1;
 #else
@@ -185,7 +194,10 @@ int k_frame_proc(KProcFiles *f, KFrameProc *p) {
    another core. */
 #ifdef __linux__
 #define LS_NAMES 8
-typedef struct { unsigned n[3]; struct { char name[48]; unsigned n; } w[LS_NAMES]; unsigned w_other; } LateTally;
+#define LS_CPUS 32
+/* (2.5.5) for the samples on a core or ready for one: which core (its run queue), and that core's clock (cpufreq) */
+typedef struct { unsigned n[3]; struct { char name[48]; unsigned n; } w[LS_NAMES]; unsigned w_other;
+                 unsigned cpu[LS_CPUS]; double khz; unsigned khz_n; } LateTally;
 static LateTally ls_sum[2];   /* [the others, the missed] */
 static pthread_mutex_t LS = PTHREAD_MUTEX_INITIALIZER;
 static volatile int ls_on;
@@ -202,6 +214,38 @@ static void ls_merge(LateTally *to, const LateTally *from) {
     for (int k = 0; k < 3; k++) to->n[k] += from->n[k];
     for (int i = 0; i < LS_NAMES && from->w[i].n; i++) ls_name(to, from->w[i].name, from->w[i].n);
     to->w_other += from->w_other;
+    for (int c = 0; c < LS_CPUS; c++) to->cpu[c] += from->cpu[c];
+    to->khz += from->khz; to->khz_n += from->khz_n;
+}
+/* a core's clock now, in kHz (0: not readable) */
+static double ls_khz(int cpu) {
+    static int fd[LS_CPUS], st[LS_CPUS];   /* st: 0 not opened yet, 1 open, -1 not readable */
+    if (cpu < 0 || cpu >= LS_CPUS || st[cpu] < 0) return 0;
+    if (!st[cpu]) {
+        char path[80]; snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+        fd[cpu] = open(path, O_RDONLY | O_CLOEXEC);
+        st[cpu] = fd[cpu] >= 0 ? 1 : -1;
+        if (st[cpu] < 0) return 0;
+    }
+    char b[32]; const ssize_t r = pread(fd[cpu], b, sizeof b - 1, 0);
+    if (r <= 0) return 0;
+    b[r] = 0;
+    return strtod(b, NULL);
+}
+/* ", on cores 6 55%, 7 45% at 3.91 GHz": the cores of a tally's samples on a core or ready for one, the busiest first */
+static void ls_cores(const LateTally *t, char *out, size_t n) {
+    out[0] = 0;
+    unsigned all = 0; for (int c = 0; c < LS_CPUS; c++) all += t->cpu[c];
+    if (!all) return;
+    unsigned done[LS_CPUS] = { 0 }; size_t at = 0;
+    for (int k = 0; k < 4 && at < n; k++) {
+        int best = -1;
+        for (int c = 0; c < LS_CPUS; c++) if (t->cpu[c] && !done[c] && (best < 0 || t->cpu[c] > t->cpu[best])) best = c;
+        if (best < 0) break;
+        done[best] = 1;
+        at += (size_t)snprintf(out + at, n - at, "%s%d %.0f%%", k ? ", " : ", on cores ", best, 100.0 * t->cpu[best] / all);
+    }
+    if (t->khz_n && at < n) snprintf(out + at, n - at, " at %.2f GHz", t->khz / t->khz_n / 1e6);
 }
 static ssize_t ls_read(int tid, const char *what, char *b, size_t n) {
     char path[64]; snprintf(path, sizeof path, "/proc/self/task/%d/%s", tid, what);
@@ -265,15 +309,104 @@ static void *late_sampler(void *arg) {
         const int k = fp.state == 'S' ? 1 : fp.state == 'D' ? 2 : 0;
         frame.n[k]++;
         if (k) { char w[48]; ls_where(pf.tid, w, sizeof w); ls_name(&frame, w, 1); }
+        else if (fp.cpu >= 0 && fp.cpu < LS_CPUS) {   /* (2.5.5) on which core, at what clock */
+            frame.cpu[fp.cpu]++;
+            const double khz = ls_khz(fp.cpu);
+            if (khz > 0) { frame.khz += khz; frame.khz_n++; }
+        }
     }
     return NULL;
+}
+/* (#37, 2.5.5; Android, or Linux with PWR_FAST_CORES=1) The frame thread on the phone's fastest cores. 2.5.4's log from a
+   Galaxy S25+ (cores 0-5 at 3.5 GHz, 6-7 at 4.3): in the 0.43% of frames that missed their VBlank the game's thread was at
+   work ~18 ms against ~7, but on a core only ~7.6 ms and ready for one ~0.4 (as in the others), and in ~8 ms of each it
+   was running as far as /proc showed yet the kernel counted that time neither as its own nor as waiting: time its core
+   spent on something else beneath it, most likely the hardware's interrupts, which phones give mostly to their lesser
+   cores. The fastest tier (cpu_capacity, else cpuinfo_max_freq), with the next one when it has a single core; none when
+   all cores are alike. Set again every 120 frames: before Linux 6.2 a move between Android's cpusets (the app to the
+   background and back) dropped a thread's own affinity. PWR_NO_FAST_CORES=1: any core; PWR_GAME_CPUS=6,7 (or 4-7): those.
+   A plain mask and the system call, not glibc's cpu_set_t: the Android build includes volk.h before this file's
+   _GNU_SOURCE, so bionic's sched.h leaves out cpu_set_t and sched_setaffinity. */
+typedef unsigned long CoreMask;   /* bit c: core c (LS_CPUS of them at most) */
+static int cpu_list(const char *s, CoreMask *set, char *desc, size_t n) {
+    *set = 0;
+    int k = 0;
+    while (*s) {
+        char *e; long a = strtol(s, &e, 10), b = a;
+        if (e == s) break;
+        if (*e == '-') { const char *f = e + 1; b = strtol(f, &e, 10); if (e == f) b = a; }
+        for (long c = a; c <= b && c >= 0 && c < LS_CPUS; c++) if (!(*set >> c & 1)) { *set |= 1UL << c; k++; }
+        s = e; while (*s == ',' || *s == ' ') s++;
+    }
+    size_t at = 0; desc[0] = 0;
+    for (int c = 0; c < LS_CPUS && at < n; c++) if (*set >> c & 1) at += (size_t)snprintf(desc + at, n - at, "%s%d", at ? ", " : "", c);
+    return k;
+}
+static long core_speed(int cpu, int source) {   /* source 0: its capacity, 1: its highest clock (kHz); <= 0: not readable */
+    char path[96]; long v = -1;
+    snprintf(path, sizeof path, source ? "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq" : "/sys/devices/system/cpu/cpu%d/cpu_capacity", cpu);
+    FILE *f = fopen(path, "r");
+    if (f) { if (fscanf(f, "%ld", &v) != 1) v = -1; fclose(f); }
+    return v;
+}
+static int fast_cores(CoreMask *set, char *desc, size_t n) {
+    int ncpu = (int)sysconf(_SC_NPROCESSORS_CONF); if (ncpu > LS_CPUS) ncpu = LS_CPUS;
+    if (ncpu < 2) { snprintf(desc, n, "a single core"); return 0; }
+    long sp[LS_CPUS]; int source, ok = 0;
+    for (source = 0; source < 2 && !ok; source++) { ok = 1; for (int c = 0; c < ncpu; c++) if ((sp[c] = core_speed(c, source)) <= 0) ok = 0; }
+    source--;
+    if (!ok) { snprintf(desc, n, "the cores' speeds are not readable"); return 0; }
+    long top = 0; for (int c = 0; c < ncpu; c++) if (sp[c] > top) top = sp[c];
+    int count = 0; for (int c = 0; c < ncpu; c++) count += sp[c] == top;
+    long floor_ = top;
+    if (count < 2) { long next = 0; for (int c = 0; c < ncpu; c++) if (sp[c] < top && sp[c] > next) next = sp[c]; if (next > 0) floor_ = next; }
+    *set = 0;
+    int k = 0; long rest = 0;
+    for (int c = 0; c < ncpu; c++) { if (sp[c] >= floor_) { *set |= 1UL << c; k++; } else if (sp[c] > rest) rest = sp[c]; }
+    if (!rest) { snprintf(desc, n, "all %d cores alike", ncpu); return 0; }
+    size_t at = 0;
+    for (int c = 0; c < ncpu && at < n; c++) if (*set >> c & 1) at += (size_t)snprintf(desc + at, n - at, "%s%d", at ? ", " : "cores ", c);
+    if (at < n) {
+        if (source) snprintf(desc + at, n - at, " of %d (up to %.2f GHz; the others up to %.2f)", ncpu, (double)top / 1e6, (double)rest / 1e6);
+        else snprintf(desc + at, n - at, " of %d (capacity %ld; the others up to %ld)", ncpu, top, rest);
+    }
+    return k;
+}
+static void fast_cores_place(int tid) {
+    static int mode = -1, told;   /* mode: 0 any core, 1 the set below (guest threads take turns: one caller at a time) */
+    static CoreMask want;
+    if (mode < 0) {
+        char desc[200] = "";
+        const char *list = getenv("PWR_GAME_CPUS");
+#ifdef __ANDROID__
+        const int fast = 1;
+#else
+        const int fast = getenv("PWR_FAST_CORES") != NULL;
+#endif
+        if (getenv("PWR_NO_FAST_CORES")) { mode = 0; fprintf(stderr, "native: the game's thread on any core (PWR_NO_FAST_CORES)\n"); }
+        else if (list && *list) {
+            mode = cpu_list(list, &want, desc, sizeof desc) > 0;
+            fprintf(stderr, mode ? "native: the game's thread on cores %s (PWR_GAME_CPUS)\n" : "native: PWR_GAME_CPUS names no core: %s\n", mode ? desc : list);
+        } else if (fast) {
+            mode = fast_cores(&want, desc, sizeof desc) > 0;
+            fprintf(stderr, mode ? "native: the game's thread on the fastest cores, %s (#37; PWR_NO_FAST_CORES=1: any core)\n"
+                                 : "native: the game's thread on any core: %s\n", desc);
+        } else mode = 0;
+    }
+    if (mode <= 0) return;
+    if (syscall(SYS_sched_setaffinity, tid, sizeof want, &want) && !told) {
+        told = 1;
+        fprintf(stderr, "native: the game's thread left on any core: %s\n", strerror(errno));
+    }
 }
 #endif
 static void frame_tid_note(void) {
 #ifdef __linux__
     static __thread int tid;
+    static __thread unsigned placed;
     if (!tid) tid = (int)syscall(SYS_gettid);
     g_k_frame_tid = tid;
+    if (placed++ % 120 == 0) fast_cores_place(tid);   /* (#37, 2.5.5) */
     static int started;
     if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) && !__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) {
 #ifdef __ANDROID__
@@ -325,6 +458,8 @@ void k_late_line(int print, unsigned frames, const char *more) {
             at += (size_t)snprintf(s + at, sizeof s - at, "%s%u samples: on a core or ready for one %.0f%%, asleep %.0f%%, waiting for storage %.0f%%",
                                    m ? "in the frames that missed their VBlank, " : "; in the others, ", all,
                                    all ? 100.0 * t[m].n[0] / all : 0, all ? 100.0 * t[m].n[1] / all : 0, all ? 100.0 * t[m].n[2] / all : 0);
+            char cores[120]; ls_cores(&t[m], cores, sizeof cores);
+            if (at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, "%s", cores);
             for (int i = 0; i < LS_NAMES && t[m].w[i].n && at < sizeof s; i++)
                 at += (size_t)snprintf(s + at, sizeof s - at, "%s%s %u", i ? ", " : " (in: ", t[m].w[i].name, t[m].w[i].n);
             if (t[m].w_other && at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, ", elsewhere %u", t[m].w_other);
