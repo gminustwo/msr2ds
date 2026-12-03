@@ -755,12 +755,19 @@ static void missed_line(void) {
     char cpu[2][24];   /* (the frame thread's processor time: "?" without a thread clock) */
     for (int k = 0; k < 2; k++) if (g_k_cpu_clock_ok || g_k_sched_ok) snprintf(cpu[k], sizeof cpu[k], "%.1f", f[k][5]); else snprintf(cpu[k], sizeof cpu[k], "?");
     /* (Linux, Android: why it was off the processor, from /proc at each swap: gsp.c frame_split) */
-    char off[200] = "";
+    char off[400] = "";
+    /* (#37, 2.5.5) unaccounted: its work less its time on a core, ready for one, waiting for its turn and for the locks; what
+       is left is time asleep in waits not timed here (its GX thread waits among them), or its core's time on something
+       beneath it (2.5.4, a Galaxy S25+: ~8 ms of the late frames, the thread running all the while as far as /proc showed) */
+    double ua[2];
+    for (int k = 0; k < 2; k++) { ua[k] = f[k][0] - f[k][5] - f[k][8] - f[k][1] - f[k][11] - f[k][12]; if (ua[k] < 0) ua[k] = 0; }
     if (g_k_sched_ok && !n[1])
-        snprintf(off, sizeof off, ", ready but off the processor %.1f, pages read from storage %.2f, put on a core %.1f times", f[0][8], f[0][9], f[0][10]);
+        snprintf(off, sizeof off, ", ready but off the processor %.1f, unaccounted %.1f, pages read from storage %.2f, put on a core %.1f times",
+                 f[0][8], ua[0], f[0][9], f[0][10]);
     else if (g_k_sched_ok)
-        snprintf(off, sizeof off, ", ready but off the processor %.1f / %.1f, pages read from storage %.2f / %.2f, put on a core %.1f / %.1f times",
-                 f[1][8], f[0][8], f[1][9], f[0][9], f[1][10], f[0][10]);
+        snprintf(off, sizeof off, ", ready but off the processor %.1f / %.1f, unaccounted %.1f / %.1f (at work less on and ready for a core, its turns and "
+                 "locks), pages read from storage %.2f / %.2f, put on a core %.1f / %.1f times",
+                 f[1][8], f[0][8], ua[1], ua[0], f[1][9], f[0][9], f[1][10], f[0][10]);
     if (!n[1]) {
         fprintf(stderr, "native: no frame missed its VBlank (%u); per frame: the game's thread at work %.1f ms (on the processor %s%s, the game's code "
                 "%.2f million cycles, waiting for its turn %.1f, for the kernel's lock %.2f, for the GSP's lock %.2f, in svcs %.1f, its GX commands and its "

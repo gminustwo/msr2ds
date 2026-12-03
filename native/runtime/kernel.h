@@ -79,7 +79,7 @@ int  k_who(void);
 void k_lock_note(int lock, int holder, uint64_t ns);   /* the frame thread waited ns for lock (0: the kernel's, 1: the GSP's) */
 /* (Linux, Android) the frame thread's counters from /proc, read by another thread; each caller keeps its own files */
 typedef struct KProcFiles { int tid, sched, stat; } KProcFiles;
-typedef struct KFrameProc { uint64_t run_ns, delay_ns, slices, majflt; char state; } KFrameProc;
+typedef struct KFrameProc { uint64_t run_ns, delay_ns, slices, majflt; char state; int cpu; } KFrameProc;   /* cpu: the core it last ran on (-1: not known) */
 int  k_frame_proc(KProcFiles *f, KFrameProc *p);      /* 0: not available */
 /* gsp.c's per-frame sums (g_frame_split, main.c's missed-VBlank line), in ms unless said: 0 the frame thread's work,
    1 its waits for the run token, 2 its own GX commands and waits for the GX thread, 3 the GX commands, 4 the VBlank late,
