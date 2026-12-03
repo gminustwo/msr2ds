@@ -67,14 +67,17 @@ volatile unsigned g_long_frame_end, g_long_frames;
 double g_gsp_frame_period_ms;   /* main.c: the game's frame period */
 volatile uint64_t g_gsp_frame_gx_ns, g_gsp_vblank_late_ns;
 unsigned g_gsp_vblanks, g_gsp_vblanks_held;
-double g_frame_split[2][8]; unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
-static struct { double d, v[8], gx[7]; KFrameSvc s; int has; } worst;
+double g_frame_split[2][12]; unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
+static struct { double d, v[12], gx[7]; KFrameSvc s; int has; } worst;
 static int frame_thread_here(void) { extern int g_k_frame_thread; return g_k_frame_thread >= 0 && k_current_index() == g_k_frame_thread; }
 static void frame_split(double now) {
     extern int g_k_frame_thread; extern volatile uint64_t g_k_frame_idle_ns, g_k_frame_token_ns, g_main_tick_late_ns, g_k_frame_cpu_ns, g_k_frame_svc_ns, g_k_frame_ticks;
     extern unsigned long long g_gx_busy_ns;
     extern unsigned long long g_prof_list_ns, g_prof_draw_ns, g_prof_tex_ns, g_prof_flush_ns, g_prof_hash_ns, g_prof_wb_ns, g_prof_fence_ns;
-    static uint64_t idle0, tok0, own0, late0, tick0, cpu0, svc0, arm0; static unsigned long long gx0, pr0[7]; static double t0; static int who0 = -1;
+    extern volatile uint64_t g_k_frame_runq_ns, g_k_frame_majflt, g_k_frame_ivcsw, g_k_frame_vcsw;
+    static uint64_t idle0, tok0, own0, late0, tick0, cpu0, svc0, arm0, rq0, mf0, iv0, vv0; static unsigned long long gx0, pr0[7]; static double t0;
+    static int who0 = -1;
+    const uint64_t rq = g_k_frame_runq_ns, mf = g_k_frame_majflt, iv = g_k_frame_ivcsw, vv = g_k_frame_vcsw;
     const uint64_t idle = g_k_frame_idle_ns, tok = g_k_frame_token_ns, own = g_gsp_frame_gx_ns, late = g_gsp_vblank_late_ns, tick = g_main_tick_late_ns;
     const uint64_t cpu = g_k_frame_cpu_ns, svc = g_k_frame_svc_ns, arm = g_k_frame_ticks;
     const unsigned long long gx = g_gx_busy_ns;
@@ -85,11 +88,14 @@ static void frame_split(double now) {
     const double cpu_ms = cpu0 && cpu >= cpu0 && g_k_frame_thread == who0 ? (double)(cpu - cpu0) / 1e6 : 0;
     if (t0 > 0 && g_k_frame_thread >= 0 && p > 0 && d <= p * 3.5 && idle >= idle0 && waits <= d + p) {
         const int missed = d > p * 1.5;
-        const double v[8] = { d - waits, (double)(tok - tok0) / 1e6, (double)(own - own0) / 1e6, (double)(gx - gx0) / 1e6,
-                              (double)(late - late0 + tick - tick0) / 1e6, cpu_ms, (double)(svc - svc0) / 1e6,
-                              g_k_frame_thread == who0 ? (double)(arm - arm0) / 1e6 : 0 };
+        const int same = g_k_frame_thread == who0;   /* (its counters, not another thread's) */
+        const double v[12] = { d - waits, (double)(tok - tok0) / 1e6, (double)(own - own0) / 1e6, (double)(gx - gx0) / 1e6,
+                               (double)(late - late0 + tick - tick0) / 1e6, cpu_ms, (double)(svc - svc0) / 1e6,
+                               same ? (double)(arm - arm0) / 1e6 : 0, same && rq >= rq0 ? (double)(rq - rq0) / 1e6 : 0,
+                               same && mf >= mf0 ? (double)(mf - mf0) : 0, same && iv >= iv0 ? (double)(iv - iv0) : 0,
+                               same && vv >= vv0 ? (double)(vv - vv0) : 0 };
         double *f = g_frame_split[missed];
-        for (int i = 0; i < 8; i++) f[i] += v[i];
+        for (int i = 0; i < 12; i++) f[i] += v[i];
         g_frame_split_n[missed]++;
         if (missed) {
             if (v[0] > p) g_frame_missed_game++;
@@ -104,6 +110,7 @@ static void frame_split(double now) {
         }
     }
     t0 = now; idle0 = idle; tok0 = tok; own0 = own; late0 = late; tick0 = tick; gx0 = gx; cpu0 = cpu; svc0 = svc; arm0 = arm; who0 = g_k_frame_thread;
+    rq0 = rq; mf0 = mf; iv0 = iv; vv0 = vv;
     memcpy(pr0, pr, sizeof pr);
 }
 /* main.c, after its missed-VBlank line: the longest missed frame since the last call */
@@ -117,9 +124,12 @@ static const char *svc_name(uint32_t num) {
     }
 }
 void gsp_missed_worst_line(void) {
-    extern volatile int g_k_cpu_clock_ok;
+    extern volatile int g_k_cpu_clock_ok, g_k_sched_ok;
     if (!worst.has) return;
-    char cpu[24], s[112] = "", g[160] = "";
+    char cpu[24], s[112] = "", g[160] = "", off[160] = "";
+    if (g_k_sched_ok == 3)
+        snprintf(off, sizeof off, ", ready but off the processor %.1f, pages read from storage %.0f, its core taken %.0f and blocked %.0f times",
+                 worst.v[8], worst.v[9], worst.v[10], worst.v[11]);
     if (g_k_cpu_clock_ok) snprintf(cpu, sizeof cpu, "%.1f", worst.v[5]); else snprintf(cpu, sizeof cpu, "?");
     if (worst.s.ns) {
         const char *n = svc_name(worst.s.num);
@@ -130,9 +140,9 @@ void gsp_missed_worst_line(void) {
     if (!video_gl())   /* (pica_vk.c's timings: OpenGL has only the command lists') */
         snprintf(g, sizeof g, " (command lists %.1f: drawing %.1f, of it textures %.1f; submitting %.1f; hashing %.1f, write-backs %.1f, waits for the GPU %.1f)",
                  worst.gx[0], worst.gx[1], worst.gx[2], worst.gx[3], worst.gx[4], worst.gx[5], worst.gx[6]);
-    fprintf(stderr, "native: the longest of them, %.1f ms: the game's thread at work %.1f ms (on the processor %s, the game's code %.2f million "
+    fprintf(stderr, "native: the longest of them, %.1f ms: the game's thread at work %.1f ms (on the processor %s%s, the game's code %.2f million "
             "cycles, waiting for its turn %.1f, in svcs %.1f%s, its GX commands and its waits for the GX thread %.1f), GX commands %.1f ms%s, "
-            "the VBlank late %.1f ms\n", worst.d, worst.v[0], cpu, worst.v[7], worst.v[1], worst.v[6], s, worst.v[2], worst.v[3], g, worst.v[4]);
+            "the VBlank late %.1f ms\n", worst.d, worst.v[0], cpu, off, worst.v[7], worst.v[1], worst.v[6], s, worst.v[2], worst.v[3], g, worst.v[4]);
     worst.has = 0;
 }
 static void frame_time_note(void) {
