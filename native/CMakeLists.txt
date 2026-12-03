@@ -189,7 +189,7 @@ set(MSR_NATIVE_SOURCES
   runtime/main.c runtime/kernel.c runtime/services.c runtime/fs.c runtime/dump.c runtime/gsp.c runtime/pica.c runtime/video.c
   runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c
   runtime/stubs.c runtime/interp.c runtime/interp_full.c runtime/dispatch.cpp runtime/state.c runtime/vk_push.c runtime/vk_rp.c runtime/vk_diag.c
-  runtime/log.c runtime/release.c
+  runtime/log.c runtime/release.c runtime/soc.c
   runtime/msr/settings.cpp runtime/msr/patches.cpp runtime/msr/compositor.cpp runtime/msr/cheats.cpp runtime/msr/gui_assets.cpp runtime/msr/gui_tree.cpp runtime/msr/camera_fov.cpp runtime/msr/draw_lists.cpp runtime/msr/minimap.cpp runtime/msr/glyphs.cpp
   runtime/msr/textures.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../src/common/cityhash.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/msr/touch_nav.cpp
@@ -391,7 +391,7 @@ if(WIN32)
   endif()
   target_sources(msr-native PRIVATE runtime/win/pwr.rc runtime/win/hdr_win.c)
   set_source_files_properties(runtime/win/pwr.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/win/pwr.manifest;${CMAKE_CURRENT_SOURCE_DIR}/runtime/win/msr-native.ico")
-  target_link_libraries(msr-native PRIVATE winmm shell32 dxgi dwmapi comdlg32 ole32 uuid)   # ole32, uuid: the folder dialog
+  target_link_libraries(msr-native PRIVATE winmm shell32 dxgi dwmapi comdlg32 ole32 uuid ws2_32)   # ws2_32: soc.c   # ole32, uuid: the folder dialog
   # a window program: no console opens with it (the launcher logs to user/launcher.log, the game to the file it is given)
   set_target_properties(msr-native PROPERTIES WIN32_EXECUTABLE TRUE)
   # msr-native-direct.exe (runtime/win/direct.c): the game without the launcher. It is inside msr-native.exe (resource

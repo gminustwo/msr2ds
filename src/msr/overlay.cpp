@@ -1604,6 +1604,13 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             player_changed |= OnOff("##discord", &p.discord_presence);
             Note("Your Discord profile shows that you're playing msr2ds, the area you're in and the Metroids left. "
                  "It needs the Discord app open on this computer.");
+            if (Cheats::randomizer.load(std::memory_order_relaxed)) {
+                // msr-native: a Randovania seed's game connection (runtime/soc.c): this computer's only unless this is on
+                row("Randovania from other devices");
+                player_changed |= OnOff("##randovanialan", &p.randovania_lan);
+                Note("Randovania on another computer can connect to the game for its tracker and multiworld, not only "
+                     "Randovania on this one. From the game's next start.");
+            }
 #endif
             if (!l.active) {   // (the launcher's is under Play)
                 original_row();
