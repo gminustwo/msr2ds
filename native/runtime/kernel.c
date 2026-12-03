@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <errno.h>
 #ifdef _WIN32
@@ -109,6 +110,235 @@ static uint64_t now_ns(void) {
 }
 uint64_t k_ticks(void) { return (uint64_t)((__uint128_t)now_ns() * TICKS_PER_SEC / 1000000000ull); }
 
+/* (#37, 2.5.4) The kernel's lock (K): the frame thread's waits for it, and who held it meanwhile. 2.5.3's log from a
+   Galaxy S25+ (the game's threads at nice -8): in the late frames the game's thread was still off the processor ~8-11 ms
+   more than in the others, outside the game's own waits and its waits for the run token and the GX thread; this lock
+   and the GSP's (gsp.c g_lock) were the waits it could be in that nothing timed. k_holder: who took it last (k_who;
+   racy reads, diagnostics only). */
+extern int g_k_frame_thread;
+volatile int g_k_frame_at;
+int k_frame_at_set(int at) { const int was = g_k_frame_at; g_k_frame_at = at; return was; }
+static __thread int k_host_id = K_HOST_OTHER;
+void k_name_host_thread(int id) { k_host_id = id; }
+int k_who(void) { return cur ? cur->index : -1 - k_host_id; }
+static volatile int k_holder = -1 - K_HOST_OTHER;
+static uint64_t lock_wait_by[2][MAX_THREADS + K_HOSTS];   /* [the kernel's, the GSP's][holder]: only the frame thread adds */
+volatile uint64_t g_k_frame_klock_ns;
+void k_lock_note(int lock, int holder, uint64_t ns) {
+    const int i = holder >= 0 ? holder : MAX_THREADS + (-1 - holder);
+    if (lock >= 0 && lock < 2 && i >= 0 && i < MAX_THREADS + K_HOSTS) lock_wait_by[lock][i] += ns;
+}
+static void k_held(void) { k_holder = k_who(); }
+static void k_lock(void) {
+    if (pthread_mutex_trylock(&K) == 0) { k_held(); return; }
+    if (!cur || cur->index != g_k_frame_thread) { pthread_mutex_lock(&K); k_held(); return; }
+    const int h = k_holder, was = k_frame_at_set(K_AT_KLOCK);
+    const uint64_t w0 = now_ns();
+    pthread_mutex_lock(&K);
+    const uint64_t d = now_ns() - w0;
+    g_k_frame_at = was;
+    g_k_frame_klock_ns += d; k_lock_note(0, h, d);
+    k_held();
+}
+
+/* (#37, 2.5.4; Linux, Android) the frame thread's counters, read by another thread: its time on a core and ready for one
+   and how many times it was put on one (/proc/self/task/<tid>/schedstat), its page faults that read storage and its
+   state (stat: R on a core or ready for one, S asleep, D waiting for storage). 2.5.3 read them as the thread reached its
+   frame limiter's sleep, which a late frame skips: its late frames showed none of them, and the frame after both. */
+volatile int g_k_frame_tid;
+static void frame_tid_note(void);
+int k_frame_proc(KProcFiles *f, KFrameProc *p) {
+#ifdef __linux__
+    const int tid = g_k_frame_tid;
+    if (tid <= 0) return 0;
+    if (f->tid != tid) {
+        if (f->tid > 0) { if (f->sched >= 0) close(f->sched); if (f->stat >= 0) close(f->stat); }
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", tid); f->sched = open(path, O_RDONLY | O_CLOEXEC);
+        snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid); f->stat = open(path, O_RDONLY | O_CLOEXEC);
+        f->tid = tid;
+    }
+    char b[512]; unsigned long long run, delay, slices;
+    ssize_t n = f->sched >= 0 ? pread(f->sched, b, sizeof b - 1, 0) : -1;
+    if (n <= 0) return 0;
+    b[n] = 0;
+    if (sscanf(b, "%llu %llu %llu", &run, &delay, &slices) != 3) return 0;
+    p->run_ns = run; p->delay_ns = delay; p->slices = slices; p->majflt = 0; p->state = '?';
+    n = f->stat >= 0 ? pread(f->stat, b, sizeof b - 1, 0) : -1;
+    if (n > 0) {
+        b[n] = 0;
+        const char *e = strrchr(b, ')');   /* (after the thread's name, which may hold spaces) */
+        unsigned long long mf; char st;
+        if (e && sscanf(e + 1, " %c %*d %*d %*d %*d %*d %*u %*u %*u %llu", &st, &mf) == 2) { p->state = st; p->majflt = mf; }
+    }
+    return 1;
+#else
+    (void)f; (void)p; return 0;
+#endif
+}
+
+/* (#37, 2.5.4; Android, or Linux with PWR_LATE_SAMPLER=1) Every 4 ms, while the frame thread is at its own work (in none
+   of the waits the missed-VBlank lines count: g_k_frame_at), whether it is on a core or ready for one (R), asleep (S) or
+   waiting for storage (D), and for S and D where in the system (its wchan, the kernel function it waits in, else its
+   system call): tallied per game frame and added, as the frame ends, to the frames that missed their VBlank or to the
+   others. The counters above say how long the thread was off the processor; this says in what. ~10 us a sample, on
+   another core. */
+#ifdef __linux__
+#define LS_NAMES 8
+typedef struct { unsigned n[3]; struct { char name[48]; unsigned n; } w[LS_NAMES]; unsigned w_other; } LateTally;
+static LateTally ls_sum[2];   /* [the others, the missed] */
+static pthread_mutex_t LS = PTHREAD_MUTEX_INITIALIZER;
+static volatile int ls_on;
+static void ls_name(LateTally *t, const char *name, unsigned n) {
+    for (int i = 0; i < LS_NAMES; i++) {
+        if (t->w[i].n && strcmp(t->w[i].name, name)) continue;
+        if (!t->w[i].n) snprintf(t->w[i].name, sizeof t->w[i].name, "%s", name);
+        t->w[i].n += n;
+        return;
+    }
+    t->w_other += n;
+}
+static void ls_merge(LateTally *to, const LateTally *from) {
+    for (int k = 0; k < 3; k++) to->n[k] += from->n[k];
+    for (int i = 0; i < LS_NAMES && from->w[i].n; i++) ls_name(to, from->w[i].name, from->w[i].n);
+    to->w_other += from->w_other;
+}
+static ssize_t ls_read(int tid, const char *what, char *b, size_t n) {
+    char path[64]; snprintf(path, sizeof path, "/proc/self/task/%d/%s", tid, what);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    const ssize_t r = fd >= 0 ? read(fd, b, n - 1) : -1;
+    if (fd >= 0) close(fd);
+    b[r > 0 ? r : 0] = 0;
+    return r;
+}
+static void ls_where(int tid, char *out, size_t n) {
+    char b[160];
+    if (ls_read(tid, "wchan", b, sizeof b) > 0) {
+        b[strcspn(b, "\n")] = 0;
+        if (b[0] && strcmp(b, "0")) { snprintf(out, n, "%.40s", b); return; }
+    }
+    if (ls_read(tid, "syscall", b, sizeof b) > 0) {   /* "<number> <its arguments> <sp> <pc>", "-1 <sp> <pc>" or "running" */
+        long nr;
+        if (sscanf(b, "%ld", &nr) == 1) {
+            const char *name = NULL;
+#ifdef __aarch64__
+            switch (nr) {
+            case 98: name = "futex"; break; case 101: name = "nanosleep"; break; case 115: name = "clock_nanosleep"; break;
+            case 63: name = "read"; break; case 67: name = "pread64"; break; case 64: name = "write"; break;
+            case 73: name = "ppoll"; break; case 22: name = "epoll_pwait"; break; case 29: name = "ioctl"; break;
+            case 56: name = "openat"; break; case 222: name = "mmap"; break; case 215: name = "munmap"; break;
+            case 226: name = "mprotect"; break; case 233: name = "madvise"; break; case 124: name = "sched_yield"; break;
+            }
+#endif
+            if (nr < 0) snprintf(out, n, "outside a system call (a page fault)");
+            else if (name) snprintf(out, n, "the system call %s", name);
+            else snprintf(out, n, "system call %ld", nr);
+            return;
+        }
+    }
+    snprintf(out, n, "?");
+}
+static void *late_sampler(void *arg) {
+    (void)arg;
+    extern volatile double g_frame_last_ms; extern unsigned g_gsp_top_swaps; extern double g_gsp_frame_period_ms;
+    KProcFiles pf = { 0, -1, -1 };
+    LateTally frame; memset(&frame, 0, sizeof frame);
+    unsigned swaps = g_gsp_top_swaps; double began = g_frame_last_ms;
+    struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
+    for (;;) {
+        next.tv_nsec += 4000000;
+        if (next.tv_nsec >= 1000000000L) { next.tv_sec++; next.tv_nsec -= 1000000000L; }
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) {}
+        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > next.tv_sec + 1) next = now;   /* (the app was in the background) */
+        const unsigned sw = g_gsp_top_swaps;
+        if (sw != swaps) {   /* a frame ended: its tally to the frames that missed their VBlank, or to the others */
+            const double end = g_frame_last_ms, d = end - began, p = g_gsp_frame_period_ms;
+            if (sw == swaps + 1 && began > 0 && p > 0 && d > 0 && d <= p * 3.5) {   /* (as gsp.c frame_split: not loading) */
+                pthread_mutex_lock(&LS); ls_merge(&ls_sum[d > p * 1.5], &frame); pthread_mutex_unlock(&LS);
+            }
+            memset(&frame, 0, sizeof frame); swaps = sw; began = end;
+        }
+        if (g_k_frame_at != K_AT_WORK) continue;
+        KFrameProc fp;
+        if (!k_frame_proc(&pf, &fp)) continue;
+        const int k = fp.state == 'S' ? 1 : fp.state == 'D' ? 2 : 0;
+        frame.n[k]++;
+        if (k) { char w[48]; ls_where(pf.tid, w, sizeof w); ls_name(&frame, w, 1); }
+    }
+    return NULL;
+}
+#endif
+static void frame_tid_note(void) {
+#ifdef __linux__
+    static __thread int tid;
+    if (!tid) tid = (int)syscall(SYS_gettid);
+    g_k_frame_tid = tid;
+    static int started;
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) && !__atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL)) {
+#ifdef __ANDROID__
+        const int want = 1;
+#else
+        const int want = getenv("PWR_LATE_SAMPLER") != NULL;
+#endif
+        pthread_t th;
+        if (want && !pthread_create(&th, NULL, late_sampler, NULL)) { pthread_detach(th); ls_on = 1; }
+    }
+#endif
+}
+/* the holders' names for k_late_line */
+static void who_name(int i, char *out, size_t n) {
+    static const char *const host[K_HOSTS] = { "the main thread", "the GX thread", "the timer thread", "another of the port's threads" };
+    if (i >= MAX_THREADS) { snprintf(out, n, "%s", host[i - MAX_THREADS]); return; }
+    const KThread *t = threads[i];
+    if (t) snprintf(out, n, "thread k%d (priority %d)", i, t->prio); else snprintf(out, n, "thread k%d", i);
+}
+static void holders(char *out, size_t n, int lock, const uint64_t *was, double frames) {
+    double sum = 0; int order[MAX_THREADS + K_HOSTS], m = 0;
+    for (int i = 0; i < MAX_THREADS + K_HOSTS; i++) if (lock_wait_by[lock][i] > was[i]) { sum += (double)(lock_wait_by[lock][i] - was[i]); order[m++] = i; }
+    for (int a = 0; a < m; a++) for (int b = a + 1; b < m; b++)
+        if (lock_wait_by[lock][order[b]] - was[order[b]] > lock_wait_by[lock][order[a]] - was[order[a]]) { const int s = order[a]; order[a] = order[b]; order[b] = s; }
+    size_t at = (size_t)snprintf(out, n, "%.2f ms a frame", sum / 1e6 / frames);
+    for (int k = 0; k < m && k < 3 && at < n; k++) {
+        char w[48]; who_name(order[k], w, sizeof w);
+        at += (size_t)snprintf(out + at, n - at, "%s %s %.0f%%", k ? "," : ", behind", w, 100.0 * (double)(lock_wait_by[lock][order[k]] - was[order[k]]) / sum);
+    }
+}
+/* main.c, after its missed-VBlank lines, since the last call: the sampler's tallies (print: a block with a missed frame)
+   and who held the locks the frame thread waited for (any block with frames, the others' waits being the comparison) */
+void k_late_line(int print, unsigned frames, const char *more) {
+    static uint64_t was[2][MAX_THREADS + K_HOSTS];
+    char locks[2][200] = { "", "" };
+    double any = 0;
+    for (int l = 0; l < 2; l++) {
+        for (int i = 0; i < MAX_THREADS + K_HOSTS; i++) any += (double)(lock_wait_by[l][i] - was[l][i]);
+        holders(locks[l], sizeof locks[l], l, was[l], frames ? frames : 1);
+    }
+    char s[1400] = "";
+#ifdef __linux__
+    if (ls_on) {
+        LateTally t[2];
+        pthread_mutex_lock(&LS); memcpy(t, ls_sum, sizeof t); memset(ls_sum, 0, sizeof ls_sum); pthread_mutex_unlock(&LS);
+        size_t at = 0;
+        for (int m = 1; m >= 0 && at < sizeof s; m--) {
+            const unsigned all = t[m].n[0] + t[m].n[1] + t[m].n[2];
+            at += (size_t)snprintf(s + at, sizeof s - at, "%s%u samples: on a core or ready for one %.0f%%, asleep %.0f%%, waiting for storage %.0f%%",
+                                   m ? "in the frames that missed their VBlank, " : "; in the others, ", all,
+                                   all ? 100.0 * t[m].n[0] / all : 0, all ? 100.0 * t[m].n[1] / all : 0, all ? 100.0 * t[m].n[2] / all : 0);
+            for (int i = 0; i < LS_NAMES && t[m].w[i].n && at < sizeof s; i++)
+                at += (size_t)snprintf(s + at, sizeof s - at, "%s%s %u", i ? ", " : " (in: ", t[m].w[i].name, t[m].w[i].n);
+            if (t[m].w_other && at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, ", elsewhere %u", t[m].w_other);
+            if (t[m].w[0].n && at < sizeof s) at += (size_t)snprintf(s + at, sizeof s - at, ")");
+        }
+    }
+#endif
+    if (print && s[0])
+        fprintf(stderr, "native: the game's thread at its own work, sampled every 4 ms, %s\n", s);
+    if (frames && any > 0)
+        fprintf(stderr, "native: the game's thread's waits for the kernel's lock: %s; for the GSP's lock: %s%s\n", locks[0], locks[1], more ? more : "");
+    memcpy(was, lock_wait_by, sizeof was);
+}
+
 /* #73: the game's frame timer (0x13C608) reads its microsecond clock (0x19E1E8: svcGetSystemTick) as each frame starts,
    and the frame's time is the difference from the last. Its frame starts on the VBlank, but now and then 1-3 ms after it
    (the previous frame's GPU work; 1 frame in 20 at 120 FPS), and the game then advanced that frame by more and the next
@@ -161,34 +391,14 @@ static uint64_t thread_cpu_ns(void) {
     g_k_cpu_clock_ok = 1;
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
-/* (#37, 2.5.3; Linux and Android) why the frame thread was off the processor: its time ready for a core but not on one
-   (the run delay, /proc/thread-self/schedstat's second number) and its page faults that read storage (code or data the
-   system had dropped from memory), forced switches (another thread took its core) and voluntary ones (it blocked: a
-   lock, storage), getrusage RUSAGE_THREAD. Read at its frame limiter's sleep, once a frame (~1 us). 2.5.2's log from a
-   Galaxy S25+: in its late frames the game's thread ran the same game code as in the others, its processor time ~2 ms
-   more, and ~12 ms more off the processor. */
-volatile uint64_t g_k_frame_runq_ns, g_k_frame_majflt, g_k_frame_ivcsw, g_k_frame_vcsw;
-volatile int g_k_sched_ok;   /* 1: the run delay, 2: the counts */
-static void frame_sched_note(void) {
-#ifdef __linux__
-    static __thread int fd = -2;
-    if (fd == -2) fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
-    char b[96]; unsigned long long run, wait;
-    const ssize_t n = fd >= 0 ? pread(fd, b, sizeof b - 1, 0) : -1;
-    if (n > 0) { b[n] = 0; if (sscanf(b, "%llu %llu", &run, &wait) == 2) { g_k_frame_runq_ns = wait; g_k_sched_ok |= 1; } }
-    struct rusage u;
-    if (getrusage(RUSAGE_THREAD, &u) == 0) {
-        g_k_frame_majflt = (uint64_t)u.ru_majflt; g_k_frame_ivcsw = (uint64_t)u.ru_nivcsw; g_k_frame_vcsw = (uint64_t)u.ru_nvcsw;
-        g_k_sched_ok |= 2;
-    }
-#endif
-}
 static int kwait_until_(uint64_t deadline);
 static int kwait_until(uint64_t deadline) {   /* the frame thread's time in it: main.c's load line */
     if (!cur || cur->index != g_k_frame_thread) return kwait_until_(deadline);
     g_k_frame_cpu_ns = thread_cpu_ns();
+    const int was = k_frame_at_set(K_AT_WAIT);
     const uint64_t w0 = now_ns(); const int r = kwait_until_(deadline);
     g_k_frame_idle_ns += now_ns() - w0;
+    g_k_frame_at = was;
     return r;
 }
 static int kwait_until_(uint64_t deadline) {
@@ -210,6 +420,7 @@ static int kwait_until_(uint64_t deadline) {
             r = pthread_cond_timedwait(cv, &K, &ts) != ETIMEDOUT || now_ns() < deadline;
         }
     }
+    k_held();
     if (cur) t_blocked[cur->index] = 0;
     if (cur && cur->abandon) r = 0;
     return r;
@@ -217,7 +428,7 @@ static int kwait_until_(uint64_t deadline) {
 static uint64_t deadline_from(int64_t ns) { return ns < 0 ? UINT64_MAX : now_ns() + (uint64_t)ns; }
 
 void k_signal(KObject *o) {
-    pthread_mutex_lock(&K); o->signaled = 1; wake_obj(o); pthread_mutex_unlock(&K);
+    k_lock(); o->signaled = 1; wake_obj(o); pthread_mutex_unlock(&K);
 }
 
 /* ---- scheduling: one guest thread runs at a time (the 3DS app core), highest priority first ----
@@ -252,9 +463,12 @@ static void take_token(KThread *self) {
     uint64_t w0 = 0; int lower = 0;
     if (!(running == NULL && best_ready(self))) { w0 = now_ns(); lower = running && running->prio > self->prio; }
     if (w0) k_ev(4, running ? (uint32_t)running->index : 0xff, 0);
+    const int frame = w0 && self->index == g_k_frame_thread, was = frame ? k_frame_at_set(K_AT_TOKEN) : 0;
     while (!self->abandon && !(running == NULL && best_ready(self) && (!freeze_req || self->nest > 1))) {
         t_blocked[self->index] = 1; pthread_cond_wait(&tcv[self->index], &K); t_blocked[self->index] = 0;
+        k_held();
     }
+    if (frame) g_k_frame_at = was;
     if (w0) k_ev(5, 0, 0);
     if (w0) { uint64_t d = now_ns() - w0; if (lower) { ks_pre_ns += d; ks_pres++; } else { ks_wait_ns += d; ks_waits++; }
               if (self->index == g_k_frame_thread) g_k_frame_token_ns += d; }   /* (#37: gsp.c's frames that missed their VBlank) */
@@ -262,10 +476,10 @@ static void take_token(KThread *self) {
     if (!self->abandon) running = self;
 }
 /* a guest thread about to wait for something outside the kernel (gsp.c: room in the GX queue) lets the others run meanwhile */
-void k_wait_outside_begin(const char *what) { if (!cur) return; cur->outside = what; pthread_mutex_lock(&K); give_token(cur); pthread_mutex_unlock(&K); }
-void k_wait_outside_end(void) { if (!cur) return; cur->outside = NULL; pthread_mutex_lock(&K); take_token(cur); pthread_mutex_unlock(&K); }
+void k_wait_outside_begin(const char *what) { if (!cur) return; cur->outside = what; k_lock(); give_token(cur); pthread_mutex_unlock(&K); }
+void k_wait_outside_end(void) { if (!cur) return; cur->outside = NULL; k_lock(); take_token(cur); pthread_mutex_unlock(&K); }
 void k_stats(void) {
-    pthread_mutex_lock(&K);
+    k_lock();
     fprintf(stderr, "kernel: token waits behind a lower-priority thread %llu x %.3f ms, others %llu x %.3f ms\n",
             (unsigned long long)ks_pres, ks_pres ? ks_pre_ns / 1e6 / ks_pres : 0., (unsigned long long)ks_waits, ks_waits ? ks_wait_ns / 1e6 / ks_waits : 0.);
     ks_wait_ns = ks_waits = ks_pre_ns = ks_pres = 0;
@@ -273,7 +487,7 @@ void k_stats(void) {
 }
 /* svc boundary: re-acquire the token, or hand it to a strictly higher-priority ready thread */
 static void sched_point(KThread *self) {
-    pthread_mutex_lock(&K);
+    k_lock();
     if (running == self) {
         if (freeze_req && self->nest <= 1) give_token(self);   /* a save state: stop here */
         else for (int i = 0; i < MAX_THREADS; i++) { KThread *o = threads[i];
@@ -340,7 +554,7 @@ static KThread *new_thread(void) {
 }
 
 static void thread_finish(KThread *t) {
-    pthread_mutex_lock(&K); t->finished = 1; give_token(t); wake_obj(t->obj); pthread_mutex_unlock(&K);
+    k_lock(); t->finished = 1; give_token(t); wake_obj(t->obj); pthread_mutex_unlock(&K);
 }
 
 /* a guest thread's host thread: runs it; when a save state is loaded, parks, then runs the thread's saved state (a wait
@@ -348,7 +562,7 @@ static void thread_finish(KThread *t) {
 static int freeze_parked(KThread *t);
 static int thread_body(KThread *t) {
     for (;;) {
-        pthread_mutex_lock(&K); take_token(t); pthread_mutex_unlock(&K);
+        k_lock(); take_token(t); pthread_mutex_unlock(&K);
         if (!t->abandon && t->resume_svc) {
             uint32_t n = t->resume_svc - 1; t->resume_svc = 0;
             rt_svc(&t->cpu, n, t->cpu.r[15] - (t->cpu.thumb ? 2u : 4u));
@@ -389,13 +603,13 @@ void k_add_region(uint32_t base, uint32_t size, uint32_t perm, uint32_t state) {
 /* the map for Samus Returns' cheats (msr/cheats.cpp): a region's state at an address (0: none), the regions */
 uint32_t k_region_state(uint32_t addr) {
     uint32_t st = 0;
-    pthread_mutex_lock(&K);
+    k_lock();
     for (int i = 0; i < nregions; i++) if (addr >= regions[i].base && addr - regions[i].base < regions[i].size) { st = regions[i].state; break; }
     pthread_mutex_unlock(&K);
     return st;
 }
 int k_region_list(uint32_t *base, uint32_t *size, uint32_t *state, int max) {
-    pthread_mutex_lock(&K);
+    k_lock();
     int n = nregions < max ? nregions : max;
     for (int i = 0; i < n; i++) { base[i] = regions[i].base; size[i] = regions[i].size; state[i] = regions[i].state; }
     pthread_mutex_unlock(&K);
@@ -420,8 +634,10 @@ static pthread_t timer_thread;
 static void *timer_main(void *arg) {
     (void)arg;
     k_game_thread();
-    pthread_mutex_lock(&K);
+    k_name_host_thread(K_HOST_TIMER);
+    k_lock();
     for (;;) {
+        k_held();   /* (back from its wait below) */
         uint64_t n = now_ns(), next = UINT64_MAX;
         for (int i = 0; i < MAX_TIMERS; i++) {
             Timer *tm = &timers[i];
@@ -638,7 +854,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     case 0x01: { /* ControlMemory: r0 op, r1 addr0, r2 addr1, r3 size, r4 perm -> r1 addr */
         uint32_t op = c->r[0], a0 = c->r[1], size = c->r[3];
         uint32_t base = op & 0xff, out = a0;
-        pthread_mutex_lock(&K);
+        k_lock();
         if (base == 3) {               /* ALLOC */
             if (op & 0x10000) { out = linear_next; linear_next += (size + 0xfff) & ~0xfffu; k_add_region(out, size, 3, 7); }
             else if (!a0) { out = heap_next; heap_next += (size + 0xfff) & ~0xfffu; k_add_region(out, size, 3, 5); }
@@ -652,7 +868,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     }
     case 0x02: { /* QueryMemory: r2 addr -> r1 base, r2 size, r3 perm, r4 state, r5 page flags */
         uint32_t base, size, perm, state;
-        pthread_mutex_lock(&K); query_memory(c->r[2], &base, &size, &perm, &state); pthread_mutex_unlock(&K);
+        k_lock(); query_memory(c->r[2], &base, &size, &perm, &state); pthread_mutex_unlock(&K);
         k_trace("QueryMemory %08x -> %08x+%x perm %x state %x", c->r[2], base, size, perm, state);
         c->r[0] = RES_OK; c->r[1] = base; c->r[2] = size; c->r[3] = perm; c->r[4] = state; c->r[5] = 0; return;
     }
@@ -660,7 +876,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     case 0x08: { /* CreateThread: r0 prio, r1 entry, r2 arg, r3 stacktop, r4 cpu -> r1 handle */
         /* code without recompiled code (a game mod's) runs on the fallback interpreter (dispatch.cpp) */
         if (!rt_has_code(c->r[1])) fprintf(stderr, "kernel: thread at %08x: no recompiled code there, interpreted\n", c->r[1]);
-        pthread_mutex_lock(&K); KThread *nt = new_thread(); pthread_mutex_unlock(&K);
+        k_lock(); KThread *nt = new_thread(); pthread_mutex_unlock(&K);
         nt->prio = (int)c->r[0];
         rt_cpu_init(&nt->cpu, c->r[1]);
         nt->cpu.tls = VA_TLS + 0x200u * (uint32_t)nt->index;
@@ -676,13 +892,16 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         int64_t ns = (int64_t)(((uint64_t)c->r[1] << 32) | c->r[0]);
         static int sleep_trace = -1; if (sleep_trace < 0) sleep_trace = getenv("PWR_TRACE_SLEEP") != NULL;
         if (sleep_trace) fprintf(stderr, "sleep: [k%d] t=%.4f ns=%lld lr=%08x\n", t ? t->index : -1, k_ticks() / 268111856.0, (long long)ns, c->r[14]);
-        if (t && g_k_limiter_lr && c->r[14] == g_k_limiter_lr) g_k_frame_thread = t->index;   /* the load line's frame thread */
-        if (t && t->index == g_k_frame_thread) { g_k_frame_cpu_ns = thread_cpu_ns(); if (c->r[14] == g_k_limiter_lr) frame_sched_note(); }
+        const int limiter = t && g_k_limiter_lr && c->r[14] == g_k_limiter_lr;
+        if (limiter) { g_k_frame_thread = t->index; frame_tid_note(); }   /* the load line's frame thread */
+        const int frame = t && t->index == g_k_frame_thread;
+        if (frame) g_k_frame_cpu_ns = thread_cpu_ns();
         const uint64_t s0 = now_ns();
-        pthread_mutex_lock(&K); give_token(t); pthread_mutex_unlock(&K);   /* sleep(0) = yield; sched_point re-takes it */
+        k_lock(); give_token(t); pthread_mutex_unlock(&K);   /* sleep(0) = yield; sched_point re-takes it */
+        const int was = frame ? k_frame_at_set(limiter ? K_AT_LIMITER : K_AT_WAIT) : 0;
         if (ns <= 0) sched_yield();
         while (ns > 0 && !(t && t->abandon)) { int64_t piece = ns > 20000000 ? 20000000 : ns; k_sleep_ns(piece); ns -= piece; }   /* a load ends it */
-        if (t && t->index == g_k_frame_thread) g_k_frame_idle_ns += now_ns() - s0;
+        if (frame) { g_k_frame_idle_ns += now_ns() - s0; g_k_frame_at = was; }
         return;
     }
     case 0x0B: { /* GetThreadPriority: r1 handle -> r1 */
@@ -690,7 +909,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         c->r[0] = o && o->thread ? RES_OK : RES_BAD_HANDLE; c->r[1] = o && o->thread ? (uint32_t)o->thread->prio : 0; return;
     }
     case 0x0C: { /* SetThreadPriority: r0 handle, r1 prio */
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[0]);
+        k_lock(); KObject *o = k_obj(c->r[0]);
         if (o && o->thread) o->thread->prio = (int)c->r[1];
         wake_ready(); pthread_mutex_unlock(&K);
         c->r[0] = o && o->thread ? RES_OK : RES_BAD_HANDLE; return;
@@ -698,30 +917,30 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     case 0x0D: case 0x0F: c->r[0] = RES_OK; c->r[1] = 0; return;   /* GetThreadAffinityMask / GetThreadIdealProcessor */
     case 0x0E: case 0x10: c->r[0] = RES_OK; return;                /* SetThreadAffinityMask / SetThreadIdealProcessor */
     case 0x11: c->r[0] = 0; return;                                /* GetCurrentProcessorNumber: the app core */
-    case 0x13: { KObject *o = k_alloc(KO_MUTEX); pthread_mutex_lock(&K); if (c->r[1]) { o->owner = t; o->lock_count = 1; } c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
+    case 0x13: { KObject *o = k_alloc(KO_MUTEX); k_lock(); if (c->r[1]) { o->owner = t; o->lock_count = 1; } c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
     case 0x14: { /* ReleaseMutex */
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[0]);
+        k_lock(); KObject *o = k_obj(c->r[0]);
         if (o && o->type == KO_MUTEX && o->owner == t && --o->lock_count == 0) { o->owner = NULL; wake_obj(o); }
         pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return;
     }
     case 0x15: { KObject *o = k_alloc(KO_SEMAPHORE); o->count = (int32_t)c->r[1]; o->max = (int32_t)c->r[2];
-        pthread_mutex_lock(&K); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
+        k_lock(); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
     case 0x16: { /* ReleaseSemaphore: r1 handle, r2 release -> r1 previous count */
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[1]); uint32_t prev = 0;
+        k_lock(); KObject *o = k_obj(c->r[1]); uint32_t prev = 0;
         if (o && o->type == KO_SEMAPHORE) { prev = (uint32_t)o->count; o->count += (int32_t)c->r[2]; if (o->count > o->max) o->count = o->max; wake_obj(o); }
         pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; c->r[1] = prev; return;
     }
     case 0x17: { KObject *o = k_alloc(KO_EVENT); o->reset_type = (int)c->r[1];
-        pthread_mutex_lock(&K); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
+        k_lock(); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
     case 0x18: case 0x19: { /* SignalEvent / ClearEvent */
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[0]);
+        k_lock(); KObject *o = k_obj(c->r[0]);
         if (o) o->signaled = num == 0x18;
         if (o && num == 0x18) wake_obj(o);
         pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return;
     }
     case 0x1A: { /* CreateTimer: r1 reset type -> r1 handle */
         KObject *o = k_alloc(KO_TIMER); o->reset_type = (int)c->r[1];
-        pthread_mutex_lock(&K);
+        k_lock();
         Timer *tm = timer_for(NULL);
         if (tm) { tm->o = o; tm->armed = 0; }
         if (!timer_thread) pthread_create(&timer_thread, NULL, timer_main, NULL);
@@ -730,13 +949,13 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     }
     case 0x1B: { /* SetTimer: r0 handle, initial ns r2:r3, interval ns r1:r4 */
         int64_t initial = (int64_t)(((uint64_t)c->r[3] << 32) | c->r[2]), interval = (int64_t)(((uint64_t)c->r[4] << 32) | c->r[1]);
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[0]); Timer *tm = o ? timer_for(o) : NULL;
+        k_lock(); KObject *o = k_obj(c->r[0]); Timer *tm = o ? timer_for(o) : NULL;
         if (tm) { tm->due = now_ns() + (uint64_t)(initial > 0 ? initial : 0); tm->interval = interval > 0 ? (uint64_t)interval : 0; tm->armed = 1; o->signaled = 0; pthread_cond_signal(&TC); }
         pthread_mutex_unlock(&K);
         c->r[0] = tm ? RES_OK : RES_BAD_HANDLE; return;
     }
     case 0x1C: case 0x1D: { /* CancelTimer / ClearTimer: r0 handle */
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[0]); Timer *tm = o ? timer_for(o) : NULL;
+        k_lock(); KObject *o = k_obj(c->r[0]); Timer *tm = o ? timer_for(o) : NULL;
         if (tm && num == 0x1C) tm->armed = 0;
         if (o && num == 0x1D) o->signaled = 0;
         pthread_mutex_unlock(&K);
@@ -744,14 +963,14 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     }
     case 0x1E: { /* CreateMemoryBlock: r0 other perm, r1 addr, r2 size, r3 my perm -> r1 handle */
         KObject *o = k_alloc(KO_SHMEM); o->addr = c->r[1]; o->size = c->r[2];
-        pthread_mutex_lock(&K);
+        k_lock();
         if (!o->addr) { o->addr = 0x10000000u + 0x01000000u; }   /* not expected from an app; keep it out of the way */
         c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K);
         k_trace("CreateMemoryBlock addr=%08x size=%x -> %x", o->addr, o->size, c->r[1]);
         c->r[0] = RES_OK; return;
     }
     case 0x1F: { /* MapMemoryBlock: r0 handle, r1 addr, r2 myperm, r3 otherperm */
-        pthread_mutex_lock(&K); KObject *o = k_obj(c->r[0]);
+        k_lock(); KObject *o = k_obj(c->r[0]);
         if (o && o->type == KO_SHMEM) {
             if (c->r[1] && c->r[1] != o->addr) { memcpy(g_mem + c->r[1], g_mem + o->addr, o->size); o->addr = c->r[1]; }
         }
@@ -760,14 +979,14 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return;
     }
     case 0x20: c->r[0] = RES_OK; return;   /* UnmapMemoryBlock */
-    case 0x21: { KObject *o = k_alloc(KO_ARBITER); pthread_mutex_lock(&K); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
+    case 0x21: { KObject *o = k_alloc(KO_ARBITER); k_lock(); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
     case 0x22: { /* ArbitrateAddress: r0 handle, r1 addr, r2 type, r3 value, r4:r5 ns */
         uint32_t addr = c->r[1], type = c->r[2]; int32_t val = (int32_t)c->r[3];
         int64_t ns = (int64_t)(((uint64_t)c->r[5] << 32) | c->r[4]);
         static uint32_t arb_watch = 1; if (arb_watch == 1) { const char *e = getenv("PWR_TRACE_ARB"); arb_watch = e ? (uint32_t)strtoul(e, NULL, 16) : 0; }
         if (arb_watch && addr == arb_watch) fprintf(stderr, "arb: [k%d] type=%u value=%d *addr=%d count/ns=%lld lr=%08x\n", t ? t->index : -1, type, val, (int32_t)rd32(addr), (long long)ns, c->r[14]);
         static int ntrace; if (ntrace < 20) { ntrace++; k_trace("ArbitrateAddress h=%x addr=%08x type=%u value=%d *addr=%d lr=%08x", c->r[0], addr, type, val, (int32_t)rd32(addr), c->r[14]); }
-        pthread_mutex_lock(&K);
+        k_lock();
         uint32_t res = RES_OK;
         if (type == 0) {            /* signal: wake up to val waiters (val < 0: all) */
             int woken = 0;
@@ -796,14 +1015,14 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         pthread_mutex_unlock(&K);
         c->r[0] = res; return;
     }
-    case 0x23: { pthread_mutex_lock(&K); uint32_t h = c->r[0];
+    case 0x23: { k_lock(); uint32_t h = c->r[0];
         if (h > 0x1000u && h < 0x1000u + MAX_HANDLES) handles[h - 0x1000u] = NULL;
         pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
     case 0x24: { /* WaitSynchronization1: r0 handle, r2:r3 ns */
         int32_t idx; uint32_t h = c->r[0]; int64_t ns = (int64_t)(((uint64_t)c->r[3] << 32) | c->r[2]);
         static int wait_trace = -1; if (wait_trace < 0) wait_trace = getenv("PWR_TRACE_SLEEP") != NULL;
         double t0 = wait_trace ? k_ticks() / 268111856.0 : 0;
-        pthread_mutex_lock(&K); c->r[0] = wait_n(t, &h, 1, 0, ns, &idx); pthread_mutex_unlock(&K);
+        k_lock(); c->r[0] = wait_n(t, &h, 1, 0, ns, &idx); pthread_mutex_unlock(&K);
         if (wait_trace) fprintf(stderr, "wait1: [k%d] t=%.4f waited=%.4f h=%x ns=%lld lr=%08x\n", t ? t->index : -1, t0, k_ticks() / 268111856.0 - t0, h, (long long)ns, c->r[14]);
         return;
     }
@@ -812,10 +1031,10 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         for (int i = 0; i < n; i++) hs[i] = rd32(c->r[1] + 4u * (uint32_t)i);
         int64_t ns = (int64_t)(((uint64_t)c->r[4] << 32) | c->r[0]);
         k_trace("WaitSynchronizationN n=%d all=%u h0=%x h1=%x ns=%lld lr=%08x", n, c->r[3], n > 0 ? hs[0] : 0, n > 1 ? hs[1] : 0, (long long)ns, c->r[14]);
-        pthread_mutex_lock(&K); uint32_t r = wait_n(t, hs, n, (int)c->r[3], ns, &idx); pthread_mutex_unlock(&K);
+        k_lock(); uint32_t r = wait_n(t, hs, n, (int)c->r[3], ns, &idx); pthread_mutex_unlock(&K);
         c->r[0] = r; c->r[1] = (uint32_t)idx; return;
     }
-    case 0x27: { pthread_mutex_lock(&K); KObject *o = k_obj(c->r[1]); if (o) o->refs++; c->r[1] = o ? k_new_handle(o) : 0; pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return; }
+    case 0x27: { k_lock(); KObject *o = k_obj(c->r[1]); if (o) o->refs++; c->r[1] = o ? k_new_handle(o) : 0; pthread_mutex_unlock(&K); c->r[0] = o ? RES_OK : RES_BAD_HANDLE; return; }
     case 0x28: { uint64_t ns = now_ns();
         static _Atomic uint32_t timer_return;   /* (the release's: release.h; looked up at the first reading) */
         if (!timer_return) timer_return = msr_addr(FrameTimerReturn);
@@ -824,7 +1043,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         c->r[0] = (uint32_t)ticks; c->r[1] = (uint32_t)(ticks >> 32); (void)get_tick_lo; (void)get_tick_hi; return; }
     case 0x2D: { /* ConnectToPort: r1 name -> r1 session */
         const char *name = (const char *)(g_mem + c->r[1]);
-        pthread_mutex_lock(&K); uint32_t h = k_session_for(name); pthread_mutex_unlock(&K);
+        k_lock(); uint32_t h = k_session_for(name); pthread_mutex_unlock(&K);
         k_trace("ConnectToPort(\"%s\") -> %x", name, h);
         c->r[0] = h ? RES_OK : 0xD88007FAu; c->r[1] = h; return;
     }
@@ -839,7 +1058,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
     case 0x35: c->r[0] = RES_OK; c->r[1] = 0x28; return;            /* GetProcessId */
     case 0x33: {   /* OpenProcess(r1 process id): this process (a game mod's loader, Randovania's, opens itself) */
         static uint32_t self;
-        pthread_mutex_lock(&K); if (!self) self = k_new_handle(k_alloc(KO_PROCESS)); pthread_mutex_unlock(&K);
+        k_lock(); if (!self) self = k_new_handle(k_alloc(KO_PROCESS)); pthread_mutex_unlock(&K);
         c->r[0] = RES_OK; c->r[1] = self; return;
     }
     case 0x70:     /* ControlProcessMemory(process, addr0, addr1, size, type, permissions): every page here is readable,
@@ -847,7 +1066,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         k_trace("ControlProcessMemory %08x %08x size %x type %u perm %u", c->r[1], c->r[2], c->r[3], c->r[0], c->r[4]);
         c->r[0] = RES_OK; return;
     case 0x37: { KObject *o = k_obj(c->r[1]); c->r[0] = RES_OK; c->r[1] = o && o->thread ? 0x100u + (uint32_t)o->thread->index : 0; return; }
-    case 0x38: { KObject *o = k_alloc(KO_RESLIMIT); pthread_mutex_lock(&K); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
+    case 0x38: { KObject *o = k_alloc(KO_RESLIMIT); k_lock(); c->r[1] = k_new_handle(o); pthread_mutex_unlock(&K); c->r[0] = RES_OK; return; }
     case 0x3A: { /* GetResourceLimitCurrentValues: r0 values(s64*), r1 handle, r2 names, r3 count */
         for (uint32_t i = 0; i < c->r[3]; i++) {
             uint32_t name = rd32(c->r[2] + 4 * i); uint64_t v = 0;
@@ -923,7 +1142,7 @@ volatile int *k_start_main(uint32_t entry) {
 }
 
 int k_run_main(uint32_t entry) {
-    pthread_mutex_lock(&K); KThread *t = new_thread(); pthread_mutex_unlock(&K);
+    k_lock(); KThread *t = new_thread(); pthread_mutex_unlock(&K);
     cur = t;
     t->prio = g_main_prio;
     rt_cpu_init(&t->cpu, entry);
@@ -946,7 +1165,7 @@ static int parked_n;
 static void freeze_note(void) { if (freeze_req) pthread_cond_broadcast(&KF); }
 
 int k_freeze(int timeout_ms) {
-    pthread_mutex_lock(&K);
+    k_lock();
     freeze_req = 1;
     uint64_t dl = now_ns() + (uint64_t)timeout_ms * 1000000ull;
     for (;;) {
@@ -956,19 +1175,19 @@ int k_freeze(int timeout_ms) {
         if (running) { running->preempt = 1; __atomic_store_n(&running->cpu.budget, 0, __ATOMIC_RELAXED); }
         if (now_ns() >= dl) { freeze_req = 0; wake_ready(); pthread_mutex_unlock(&K); return -1; }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 2000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&KF, &K, &ts);
+        pthread_cond_timedwait(&KF, &K, &ts); k_held();
     }
     pthread_mutex_unlock(&K);
     return 0;
 }
 
 void k_thaw(void) {
-    pthread_mutex_lock(&K); freeze_req = 0; wake_ready(); pthread_mutex_unlock(&K);
+    k_lock(); freeze_req = 0; wake_ready(); pthread_mutex_unlock(&K);
 }
 
 /* every live guest thread leaves its wait, sleep or scheduling point and parks (thread_body); 0 when all have */
 int k_abandon_all(int timeout_ms) {
-    pthread_mutex_lock(&K);
+    k_lock();
     int alive = 0;
     for (int i = 0; i < MAX_THREADS; i++) {
         KThread *t = threads[i];
@@ -981,7 +1200,7 @@ int k_abandon_all(int timeout_ms) {
         if (now_ns() >= dl) { fprintf(stderr, "state: %d of %d threads stopped\n", parked_n, alive); pthread_mutex_unlock(&K); return -1; }
         for (int i = 0; i < MAX_THREADS; i++) if (threads[i] && threads[i]->abandon && !threads[i]->parked) pthread_cond_signal(&tcv[i]);
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 2000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&KF, &K, &ts);
+        pthread_cond_timedwait(&KF, &K, &ts); k_held();
     }
     pthread_mutex_unlock(&K);
     return 0;
@@ -1029,7 +1248,7 @@ int k_state_mem_fixups(uint32_t *addr, int max) {
 }
 
 void k_state_save(SBuf *b) {
-    pthread_mutex_lock(&K);
+    k_lock();
     ks_n = 0;
     uint64_t now = now_ns(); SB(b, now);
     sb_u32(b, heap_next); sb_u32(b, linear_next); sb_u32(b, (uint32_t)g_main_prio);
@@ -1065,7 +1284,7 @@ typedef struct {   /* an object in the state */
 } ObjRec;
 
 void k_state_save_objects(SBuf *b) {
-    pthread_mutex_lock(&K);
+    k_lock();
     sb_u32(b, ks_n);
     for (uint32_t i = 0; i < ks_n; i++) {   /* fs_session_save may name no new objects: the count stays */
         KObject *o = ks_objs[i];
@@ -1105,7 +1324,7 @@ void k_state_load_objects(SRd *r) {
 
 static void *thread_resume_main(void *p);
 int k_state_load(SRd *r) {
-    pthread_mutex_lock(&K);
+    k_lock();
     uint64_t saved_now; SR(r, saved_now);
     heap_next = sr_u32(r); linear_next = sr_u32(r); g_main_prio = (int)sr_u32(r);
     nregions = (int)sr_u32(r); if (nregions > MAX_REGIONS) { nregions = 0; r->bad = 1; }
@@ -1163,7 +1382,7 @@ int k_state_load(SRd *r) {
 }
 
 void k_state_resume(void) {
-    pthread_mutex_lock(&K);
+    k_lock();
     parked_n = 0;
     for (int i = 0; i < MAX_THREADS; i++) {
         KThread *t = threads[i];
@@ -1181,9 +1400,9 @@ void k_state_resume(void) {
 
 /* thread_body: a load abandoned this thread; parked until k_state_load gives it its new state (0: ended) */
 static int freeze_parked(KThread *t) {
-    pthread_mutex_lock(&K);
+    k_lock();
     t->parked = 1; parked_n++; pthread_cond_broadcast(&KF);
-    while (t->abandon && !t->dead) { t_blocked[t->index] = 1; pthread_cond_wait(&tcv[t->index], &K); t_blocked[t->index] = 0; }
+    while (t->abandon && !t->dead) { t_blocked[t->index] = 1; pthread_cond_wait(&tcv[t->index], &K); t_blocked[t->index] = 0; k_held(); }
     t->parked = 0;
     int dead = t->dead;
     pthread_mutex_unlock(&K);

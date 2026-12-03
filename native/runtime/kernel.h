@@ -66,6 +66,26 @@ typedef struct KThread {
 typedef struct KFrameSvc { uint64_t ns; uint32_t num, cmd, lr; const char *ipc; unsigned frame; } KFrameSvc;
 extern KFrameSvc g_k_frame_svc_max[2];
 
+/* (#37, 2.5.4) what the frame thread is doing (g_k_frame_at, set by that thread alone; kernel.c's sampler reads it): its
+   own work, or one of the waits the missed-VBlank lines count */
+enum { K_AT_WORK, K_AT_WAIT, K_AT_LIMITER, K_AT_TOKEN, K_AT_KLOCK, K_AT_GLOCK, K_AT_GX };
+extern volatile int g_k_frame_at;
+int  k_frame_at_set(int at);                  /* (the frame thread) returns the one before */
+/* who holds a lock: a guest thread's index, or -1 less one of these (the host threads that take the kernel's lock) */
+enum { K_HOST_MAIN, K_HOST_GX, K_HOST_TIMER, K_HOST_OTHER, K_HOSTS };
+void k_name_host_thread(int id);              /* the calling host thread is one of those */
+int  k_who(void);
+void k_lock_note(int lock, int holder, uint64_t ns);   /* the frame thread waited ns for lock (0: the kernel's, 1: the GSP's) */
+/* (Linux, Android) the frame thread's counters from /proc, read by another thread; each caller keeps its own files */
+typedef struct KProcFiles { int tid, sched, stat; } KProcFiles;
+typedef struct KFrameProc { uint64_t run_ns, delay_ns, slices, majflt; char state; } KFrameProc;
+int  k_frame_proc(KProcFiles *f, KFrameProc *p);      /* 0: not available */
+/* gsp.c's per-frame sums (g_frame_split, main.c's missed-VBlank line), in ms unless said: 0 the frame thread's work,
+   1 its waits for the run token, 2 its own GX commands and waits for the GX thread, 3 the GX commands, 4 the VBlank late,
+   5 its processor time, 6 its svcs, 7 its game code (million ARM11 cycles), 8 ready for a core, 9 pages read from
+   storage (count), 10 put on a core (count), 11 its waits for the kernel's lock, 12 for the GSP's lock */
+#define FRAME_SPLIT 13
+
 typedef struct Service {
     const char *name;
     void (*handle)(KThread *t, uint32_t *cmd, KObject *session);   /* cmd = host pointer to the TLS command buffer */
@@ -97,6 +117,7 @@ int  k_power_saving(void);
 int  k_cpu_threads(void);                      /* the host's processor threads */
 void k_background_thread(void);                /* lower the calling thread's priority: work no frame waits for */
 void k_game_thread(void);                      /* the calling thread is one of the game's (a Mac: user-interactive) */
+void k_late_line(int print, unsigned frames, const char *more);   /* main.c, after its missed-VBlank lines: the sampler's and the locks' */
 extern int g_trace;
 
 /* services.c */

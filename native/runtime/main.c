@@ -333,6 +333,7 @@ static volatile int g_booted;   /* the game's threads exist: the watchdog's repo
 const char *stage_set(int who, const char *what) {
     const char *was = stages[who].what;
     stages[who].since = now_s(); stages[who].what = what;
+    if (who == STAGE_MAIN) k_name_host_thread(K_HOST_MAIN);   /* (#37: who held the locks the game's thread waited for, kernel.c) */
 #ifdef _WIN32
     stages[who].tid = GetCurrentThreadId();   /* (the crash report says which thread it was) */
 #endif
@@ -738,39 +739,44 @@ volatile uint64_t g_main_tick_late_ns;   /* how late the main loop gave the VBla
    and its own GX time in that work, the GX commands' time, and how late the VBlank came. Which of them grows in the
    frames that miss says what to look at. */
 static void missed_line(void) {
-    extern double g_frame_split[2][12]; extern unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
+    extern double g_frame_split[2][FRAME_SPLIT]; extern unsigned g_frame_split_n[2], g_frame_missed_game, g_frame_missed_gx;
     extern volatile int g_k_cpu_clock_ok, g_k_sched_ok; extern void gsp_missed_worst_line(void);
-    static double last[2][12]; static unsigned last_n[2], last_game, last_gx;
-    double f[2][12]; unsigned n[2];
+    static double last[2][FRAME_SPLIT]; static unsigned last_n[2], last_game, last_gx;
+    double f[2][FRAME_SPLIT]; unsigned n[2];
     for (int k = 0; k < 2; k++) {
         n[k] = g_frame_split_n[k] - last_n[k]; last_n[k] = g_frame_split_n[k];
-        for (int i = 0; i < 12; i++) { f[k][i] = n[k] ? (g_frame_split[k][i] - last[k][i]) / n[k] : 0; last[k][i] = g_frame_split[k][i]; }
+        for (int i = 0; i < FRAME_SPLIT; i++) { f[k][i] = n[k] ? (g_frame_split[k][i] - last[k][i]) / n[k] : 0; last[k][i] = g_frame_split[k][i]; }
     }
     const unsigned game = g_frame_missed_game - last_game, gx = g_frame_missed_gx - last_gx;
     last_game = g_frame_missed_game; last_gx = g_frame_missed_gx;
-    if (!n[0] && !n[1]) return;
+    extern void gsp_vblank_hold_text(char *out, size_t n);
+    char hold[200]; gsp_vblank_hold_text(hold, sizeof hold);
+    if (!n[0] && !n[1]) { k_late_line(0, 0, hold); return; }
     char cpu[2][24];   /* (the frame thread's processor time: "?" without a thread clock) */
-    for (int k = 0; k < 2; k++) if (g_k_cpu_clock_ok) snprintf(cpu[k], sizeof cpu[k], "%.1f", f[k][5]); else snprintf(cpu[k], sizeof cpu[k], "?");
-    /* (Linux, Android: why it was off the processor, kernel.c frame_sched_note) */
+    for (int k = 0; k < 2; k++) if (g_k_cpu_clock_ok || g_k_sched_ok) snprintf(cpu[k], sizeof cpu[k], "%.1f", f[k][5]); else snprintf(cpu[k], sizeof cpu[k], "?");
+    /* (Linux, Android: why it was off the processor, from /proc at each swap: gsp.c frame_split) */
     char off[200] = "";
-    if (g_k_sched_ok == 3 && !n[1])
-        snprintf(off, sizeof off, ", ready but off the processor %.1f, pages read from storage %.2f, its core taken %.2f and blocked %.2f times",
-                 f[0][8], f[0][9], f[0][10], f[0][11]);
-    else if (g_k_sched_ok == 3)
-        snprintf(off, sizeof off, ", ready but off the processor %.1f / %.1f, pages read from storage %.2f / %.2f, its core taken %.2f / %.2f and "
-                 "blocked %.2f / %.2f times", f[1][8], f[0][8], f[1][9], f[0][9], f[1][10], f[0][10], f[1][11], f[0][11]);
+    if (g_k_sched_ok && !n[1])
+        snprintf(off, sizeof off, ", ready but off the processor %.1f, pages read from storage %.2f, put on a core %.1f times", f[0][8], f[0][9], f[0][10]);
+    else if (g_k_sched_ok)
+        snprintf(off, sizeof off, ", ready but off the processor %.1f / %.1f, pages read from storage %.2f / %.2f, put on a core %.1f / %.1f times",
+                 f[1][8], f[0][8], f[1][9], f[0][9], f[1][10], f[0][10]);
     if (!n[1]) {
         fprintf(stderr, "native: no frame missed its VBlank (%u); per frame: the game's thread at work %.1f ms (on the processor %s%s, the game's code "
-                "%.2f million cycles, waiting for its turn %.1f, in svcs %.1f, its GX commands and its waits for the GX thread %.1f), GX commands %.1f ms, "
-                "the VBlank late %.1f ms\n", n[0], f[0][0], cpu[0], off, f[0][7], f[0][1], f[0][6], f[0][2], f[0][3], f[0][4]);
+                "%.2f million cycles, waiting for its turn %.1f, for the kernel's lock %.2f, for the GSP's lock %.2f, in svcs %.1f, its GX commands and its "
+                "waits for the GX thread %.1f), GX commands %.1f ms, the VBlank late %.1f ms\n", n[0], f[0][0], cpu[0], off, f[0][7], f[0][1], f[0][11],
+                f[0][12], f[0][6], f[0][2], f[0][3], f[0][4]);
+        k_late_line(0, n[0], hold);
         return;
     }
     fprintf(stderr, "native: frames that missed their VBlank: %u of %u (the game's thread at work longer than a frame in %u, the GX commands in %u); "
             "per frame, those / the others: the game's thread at work %.1f / %.1f ms (on the processor %s / %s%s, the game's code %.2f / %.2f million cycles, "
-            "waiting for its turn %.1f / %.1f, in svcs %.1f / %.1f, its GX commands and its waits for the GX thread %.1f / %.1f), GX commands %.1f / %.1f ms, "
-            "the VBlank late %.1f / %.1f ms\n", n[1], n[0] + n[1], game, gx, f[1][0], f[0][0], cpu[1], cpu[0], off, f[1][7], f[0][7], f[1][1], f[0][1],
-            f[1][6], f[0][6], f[1][2], f[0][2], f[1][3], f[0][3], f[1][4], f[0][4]);
+            "waiting for its turn %.1f / %.1f, for the kernel's lock %.2f / %.2f, for the GSP's lock %.2f / %.2f, in svcs %.1f / %.1f, its GX commands and "
+            "its waits for the GX thread %.1f / %.1f), GX commands %.1f / %.1f ms, the VBlank late %.1f / %.1f ms\n", n[1], n[0] + n[1], game, gx, f[1][0],
+            f[0][0], cpu[1], cpu[0], off, f[1][7], f[0][7], f[1][1], f[0][1], f[1][11], f[0][11], f[1][12], f[0][12], f[1][6], f[0][6], f[1][2], f[0][2],
+            f[1][3], f[0][3], f[1][4], f[0][4]);
     gsp_missed_worst_line();
+    k_late_line(1, n[0] + n[1], hold);
 }
 /* (#37) where the GX commands' time goes, per game frame: the command lists (their draws, the texture lookups in them,
    their submissions), hashing guest memory to catch the game's writes, render targets written back to guest memory, waits
@@ -997,6 +1003,14 @@ int main(int argc, char **argv) {
     g_booted = 1;
 #ifdef __ANDROID__
     msr_android_perf_thread();   /* the main thread (the VBlank loop, the presentation): in the performance hints (#37) */
+    /* (#37, 2.5.4) and at the game's threads' priority (nice -8, kernel.c k_game_thread), not SDL's display priority (-4):
+       at each VBlank it holds the GSP's lock while it gives the game its VBlank and lands the render targets the GPU has
+       written back, and the game's thread, woken by that VBlank, waits for the lock (on a PC ~0.3 ms a frame, all of it
+       behind this thread). Below the game's ~19 threads at -8, Android could give its core to one of them meanwhile. */
+    {
+        const int r = setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -8);
+        fprintf(stderr, "native: the main thread at the game's threads' priority (nice -8)%s\n", r == 0 ? "" : ": not allowed, left at SDL's -4");
+    }
 #endif
     double next = now_s(), last_stat = next; unsigned frames = 0;
     while (!*done && g_exit < 0) {
