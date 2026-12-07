@@ -1650,10 +1650,13 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             const int camera = c3.x == 0.f && c3.y == 0.f && c3.z == -1.f && c3.w == 0.f, depth = R(0x107) & 1, shadow = (R(0x100) & 3) == 3;
             const float px = -pica_vs_cf[1].x;
             if (depth && !shadow) {
-                msr_world_scale(&msx, &msy);
-                if (camera) { const float g = msr_fov_gain(px); msx *= g; msy *= g; world_px = px; }
+                const float g = camera ? msr_fov_gain(px) : 1.f;
+                if (g > 0.f) { msr_world_scale(&msx, &msy); msx *= g; msy *= g; }
+                else msr_ui_scale(&msx, &msy);   /* a camera the hooks did not widen (the elevator's ride): as the game frames it */
+                if (camera) world_px = px;
             } else if (depth && camera && world_px > 0.f && fabsf(px - world_px) < 1e-3f * world_px) {
-                msx = msy = msr_fov_gain(px);
+                const float g = msr_fov_gain(px);
+                msx = msy = g > 0.f ? g : 1.f;
             } else if (!depth && vcache && pica_top_ui()) {
                 pica_top_ui_scale(vcache, vlist_slot, nvlist, &msx, &msy);   /* the game's interface (pica_sw.c) */
             }

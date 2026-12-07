@@ -126,7 +126,7 @@ void msr_world_scale(float *sx, float *sy);
 void msr_ui_scale(float *sx, float *sy);
 int msr_world_in_play(void);   /* the compositor's "in play" (the zoom applies) */
 void msr_camera_frame(double now);   /* each VBlank: the game's camera gets the field of view the zoomed view needs (camera_fov.cpp) */
-float msr_fov_gain(float px);   /* the renderer: how much wider than the game's that field of view is, for a draw with the camera's projection (x scale px) */
+float msr_fov_gain(float px);   /* the renderer: how much wider than the game's that field of view is, for a draw with the camera's projection (x scale px); 0 for a projection the hooks did not widen (another camera's: drawn as the game frames it) */
 int msr_samus_view(float *h, float *v);   /* Samus on the top screen in the game's own view (5:3, zoom 1): h right, v up, -1..1; 0 if none */
 int msr_map_marker(float *x, float *y);   /* minimap.cpp: her marker on the HUD's map as the game draws it (bottom screen pixels); 0 if none */
 int msr_map_focus(void);   /* minimap.cpp: the game's map shows a place of its own (1: the DNA scanner's way, 2: another); 0 if not */
@@ -288,8 +288,9 @@ int msr_gui_named(const uint32_t *names, int count, MsrGuiItem *items);
    typed out and the last, 0 while it types, -1 for none. Main thread. */
 int msr_gui_label_waits(uint32_t name);
 /* The pause map's world map (SR388's areas; the Teleport Station's too): its opacity in msr_gui_tree's last call, 0 when
-   it is not shown */
+   it is not shown. Its pieces' MsrGuiItem.group is MSR_GUI_WORLD_MAP (WorldMapComposition's name hash). */
 float msr_gui_world_map(void);
+#define MSR_GUI_WORLD_MAP 0x26965E43u
 /* The pause map's view (MinimapHang) in msr_gui_tree's last call: x0, y0, x1, y1 in touch-screen pixels and 1, else 0 */
 int msr_gui_map_view(float view[4]);
 /* The pause map's view widened by so many touch-screen pixels at each side of the screen it reaches, from the next

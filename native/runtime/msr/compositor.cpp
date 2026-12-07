@@ -129,6 +129,9 @@ struct State {
     bool abilities_going = false;    // ...and it has gone down from there since: it is going (the overlay fades out)
     int abilities_prompt = 0;        // ...the button its box would show (AbilitiesPage.prompt)...
     s64 abilities_prompt_us = 0;     // ...since then
+    bool corner = false;             // an elevator's map in the view's corner (CornerMap)...
+    float corner_alpha = 0.f;        // ...faded in
+    std::vector<MsrGuiItem> corner_items;   // ...its pieces as last seen (it fades out on them)
 } st;
 
 std::vector<MsrQuad> quads;
@@ -616,6 +619,11 @@ PauseState pause_shared;
 // A Teleport Station's area map shows, its bar's D-pad buttons choosing the station (msr_station_map)
 constexpr uint32_t StationLeft = 0x63B1A204u /* ButtonSelectLeftBase */, StationRight = 0x44C42AABu /* ...RightBase */;
 std::atomic<bool> station_map{false};
+bool StationButtons(const std::vector<MsrGuiItem>& tree) {
+    for (const auto& it : tree)
+        if (!it.glyph && (it.name == StationLeft || it.name == StationRight) && it.color[3] > .05f) return true;
+    return false;
+}
 
 void PauseFromTree() {
     PauseState next;
@@ -631,10 +639,7 @@ void PauseFromTree() {
     const bool own_map = P::menu_unasked.load(std::memory_order_relaxed);
     // ...and on that area map, the station is chosen only with the D-pad, the circle pad moving the map (input.c lets
     // the keys that move the circle pad choose there too)
-    bool station = false;
-    if (own_map && !world_map)
-        for (const auto& it : gui_now)
-            if (!it.glyph && (it.name == StationLeft || it.name == StationRight) && it.color[3] > .05f) { station = true; break; }
+    const bool station = own_map && !world_map && StationButtons(gui_now);
     station_map.store(station, std::memory_order_relaxed);
     if (world_map) {
         next.page = 3;
@@ -1029,7 +1034,8 @@ void Consume(const BC::Image& image, s64 now) {
     // the game's own over play (an elevator's or a Teleport Station's map). Such a menu shows only once it has held 1.5 s,
     // and then as the pause menu does, over the view (2026-11-12, the user: "just bring the bottom screen entirely to the
     // top screen like we do for the pause screen"; it stood beside the view, then showed its main part as a card at the
-    // view's top, "entirely too small"), without the pause menu's control hints (Overlay::DrawControlHints).
+    // view's top, "entirely too small"), without the pause menu's control hints (Overlay::DrawControlHints). An
+    // elevator's map shows only its areas, in the view's corner (CornerMap, 2026-12-06).
     const int menu = static_cast<int>(P::Bottom::Menu);
     const bool menu_new = state == menu && P::bottom.load(std::memory_order_relaxed) != menu;
     bool unasked = false;
@@ -1245,6 +1251,31 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
     const bool forced = P::force_panel.load(std::memory_order_relaxed);
     const float seconds = st.last_us != 0 ? std::clamp(static_cast<float>(now_us - st.last_us) / 1e6f, 0.f, .1f) : 0.f;
     st.last_us = now_us;
+    // A menu from this frame on (Consume): its tree read now (it was not read before Consume, the touch screen not yet a
+    // menu), so what it is decides from its first frame
+    if (state == P::Bottom::Menu && gui_now.empty() && !GuiCopy()) {
+        const MsrGuiItem* items = nullptr;
+        const int n = msr_gui_tree(&items);
+        gui_now.assign(items, items + std::max(n, 0));
+    }
+    // CornerMap: an elevator's map (2026-12-06, the user: "when you enter the elevator, the map screen takes over the
+    // whole screen. it shouldn't do this. instead put only the map (meaning the colored sections) in the lower-right
+    // hand corner of the screen and display samus"). The game's world map over play that no Start press asked for, with
+    // no Teleport Station to choose: the world map's own pieces (its areas, the ways between them, Samus's ring and the
+    // dot riding to the next area; not the touch screen's backdrop, title or area name) in the view's lower-right corner,
+    // the view whole behind them, instead of the touch screen over the view. Decided as it comes and kept until the touch
+    // screen is no longer a menu: the game hides the world map a few frames before that, and the touch screen showed
+    // over the view meanwhile; a Start press during the ride opens no pause menu.
+    bool corner_pieces = false;
+    for (const auto& it : gui_now)
+        if (it.group == MSR_GUI_WORLD_MAP) { corner_pieces = true; break; }
+    {
+        const bool world = corner_pieces && msr_gui_world_map() > .5f && !StationButtons(gui_now);
+        const bool corner = state == P::Bottom::Menu && !forced && (st.corner || (world && !st.menu_asked));
+        if (corner != st.corner)
+            std::fprintf(stderr, "msr: %s\n", corner ? "an elevator's map: its areas in the view's corner" : "the elevator's map is gone");
+        st.corner = corner;
+    }
 
     constexpr s64 transition_us = 1'500'000;
     const long long start_us = P::start_pressed_us.load(std::memory_order_relaxed);
@@ -1265,7 +1296,7 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
     const bool pausing = st.pausing_until_us != 0;
     const bool resuming = now_us < st.resuming_until_us;
     // The game's map showing a place of its own in play (minimap.cpp msr_map_focus: the DNA scanner's way on, when an
-    // area's last Metroid dies): the whole bottom screen over the view while it does, as an elevator's map (Consume), and
+    // area's last Metroid dies): the whole bottom screen over the view while it does, as a menu over play (Consume), and
     // 0.3 s after, so the scanner's moments run together. The panel stays live until it has faded out.
     // At most 15 s at a time: the game counts its time down only in a part of the minimap's update not checked here
     // (PWR_TEST_DNA_SCAN's map stayed so), and a flag left set must not keep the HUD away.
@@ -1386,13 +1417,13 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
     if (pause_bridge && st.pause_bridge_us < 0) st.pause_bridge_us = now_us;
     if (!pause_bridge && !pause_page) st.pause_bridge_us = -1;
     if (state == P::Bottom::Hud) st.pause_seen_us = -1;
-    const bool show_panel = (state == P::Bottom::Menu && !st.abilities_hold) || forced || map_focus || pause_bridge;
+    const bool show_panel = (state == P::Bottom::Menu && !st.abilities_hold && !st.corner) || forced || map_focus || pause_bridge;
     const bool show_prompt = prompt && !forced && !pausing && !resuming && now_us - st.prompt_foreign_us >= 300'000;
     const float fade = FadePerSecond * seconds;
     // The pause screen fitted to the window (the menu's "Fit the pause screen to the window", 2026-11-17, the user: "a
     // menu option on our menu that stretches the pause screen to fill the window it's in"; stretched, then: "looks
     // weird. see if you can work on resizing it to look normal for the resolution of the screen instead"): the touch
-    // screen's menus over play (the pause pages and what they open, an elevator's, the panel between two pages) laid
+    // screen's menus over play (the pause pages and what they open, a Teleport Station's, the panel between two pages) laid
     // out over the whole window from the game's interface, as tall as the window: its pieces where their anchors say
     // (gui_tree.cpp: kept to the sides or the middle, bars and backgrounds stretched between their ends, the map's view
     // opened to the width, GuiQuads); touches follow (msr_panel_touch). Not for a screen drawn as the touch screen's copy
@@ -1712,6 +1743,32 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
                 Region(Source(192, 217, 240, 240), x + dna_w + gap, y, 48.f * unit * fit, h, counter);
             }
         }
+    }
+
+    // The elevator's map in the view's lower-right corner (CornerMap): the world map's pieces as the game draws them
+    // (its own fade in and out with them), the box of its areas (the pieces at least 18 pixels each way, not the ways
+    // between them, the dot or Samus's pulsing ring) against the corner, at the HUD's scale times the minimap's size (a
+    // third of the view's height at the defaults); out on its last pieces once the touch screen has moved on
+    st.corner_alpha = Approach(st.corner_alpha, st.corner && corner_pieces ? 1.f : 0.f, fade);
+    if (st.corner && corner_pieces) {
+        st.corner_items.clear();
+        for (const auto& it : gui_now)
+            if (it.group == MSR_GUI_WORLD_MAP) st.corner_items.push_back(it);
+    }
+    if (st.corner_alpha > 0.f && !st.corner_items.empty()) {
+        Rect box{1e9f, 1e9f, -1e9f, -1e9f};
+        for (const bool all : {false, true}) {
+            for (const auto& it : st.corner_items) {
+                if (!all && (it.glyph || it.w < 18.f || it.h < 18.f || it.w * it.h < 1200.f)) continue;
+                box = {std::min(box.l, it.x), std::min(box.t, it.y), std::max(box.r, it.x + it.w), std::max(box.b, it.y + it.h)};
+            }
+            if (box.r > box.l) break;
+        }
+        const float k = unit * .65f * std::clamp(P::minimap_size.load(std::memory_order_relaxed), .5f, 2.f);
+        const float x = left + width - margin - box.W() * k, y = top_y + height - margin - box.H() * k;
+        GuiQuads(st.corner_items, x - box.l * k, y - box.t * k, 320.f * k, 240.f * k, st.corner_alpha, true);
+    } else if (st.corner_alpha <= 0.f) {
+        st.corner_items.clear();
     }
 
     st.abilities_alpha = Approach(st.abilities_alpha, abilities_on ? 1.f : 0.f, fade);
