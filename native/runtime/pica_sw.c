@@ -243,12 +243,18 @@ int pica_fetch_attrs(uint32_t index, V4 *attr) {
         uint32_t off = R(0x203 + 3 * l), cl = R(0x204 + 3 * l), ch = R(0x205 + 3 * l);
         int ncomp = (int)(ch >> 28), stride = (int)((ch >> 16) & 0xff);
         if (!ncomp) continue;
-        uint32_t p = vtx_va(off) + index * (uint32_t)stride;
+        const uint32_t base = vtx_va(off) + index * (uint32_t)stride;
+        uint32_t o = 0;   /* the offset in the vertex: each attribute starts aligned to its element size, padding to 4
+                             (Azahar's vertex loader; from recomp-force, where a byte normal before short UVs read them a
+                             byte early) */
         for (int k = 0; k < ncomp; k++) {
             uint32_t c = k < 8 ? (cl >> (4 * k)) & 15 : (ch >> (4 * (k - 8))) & 15;
-            if (c >= 12) { p += (c - 11) * 4; continue; }
+            if (c >= 12) { o = ((o + 3) & ~3u) + (c - 11) * 4; continue; }
             uint32_t f = c < 8 ? (fmt_lo >> (4 * c)) & 15 : (fmt_hi >> (4 * (c - 8))) & 15;
             int type = f & 3, n = (int)(f >> 2) + 1, sz = type == 0 || type == 1 ? 1 : type == 2 ? 2 : 4;
+            o = (o + (uint32_t)sz - 1) & ~((uint32_t)sz - 1);
+            uint32_t p = base + o;
+            o += (uint32_t)(n * sz);
             float v[4] = { 0, 0, 0, 1 };
             for (int i = 0; i < n; i++, p += (uint32_t)sz) {
                 switch (type) {
@@ -275,14 +281,16 @@ int pica_fetch_ops(FetchOp *op, V4 *def) {
         uint32_t off = R(0x203 + 3 * l), cl = R(0x204 + 3 * l), ch = R(0x205 + 3 * l);
         int ncomp = (int)(ch >> 28), stride = (int)((ch >> 16) & 0xff);
         if (!ncomp) continue;
-        uint32_t p = vtx_va(off);
+        const uint32_t base = vtx_va(off);
+        uint32_t o = 0;   /* as pica_fetch_attrs: each attribute aligned to its element size, padding to 4 */
         for (int k = 0; k < ncomp; k++) {
             uint32_t c = k < 8 ? (cl >> (4 * k)) & 15 : (ch >> (4 * (k - 8))) & 15;
-            if (c >= 12) { p += (c - 11) * 4; continue; }
+            if (c >= 12) { o = ((o + 3) & ~3u) + (c - 11) * 4; continue; }
             uint32_t f = c < 8 ? (fmt_lo >> (4 * c)) & 15 : (fmt_hi >> (4 * (c - 8))) & 15;
             int type = f & 3, n = (int)(f >> 2) + 1, sz = type == 0 || type == 1 ? 1 : type == 2 ? 2 : 4;
-            if (c < (uint32_t)nattr && nop < 48) op[nop++] = (FetchOp){ p, (uint32_t)stride, (uint8_t)type, (uint8_t)n, (uint8_t)c, (uint8_t)l };
-            p += (uint32_t)(n * sz);
+            o = (o + (uint32_t)sz - 1) & ~((uint32_t)sz - 1);
+            if (c < (uint32_t)nattr && nop < 48) op[nop++] = (FetchOp){ base + o, (uint32_t)stride, (uint8_t)type, (uint8_t)n, (uint8_t)c, (uint8_t)l };
+            o += (uint32_t)(n * sz);
         }
     }
     return nop;
@@ -838,7 +846,7 @@ static void raster(const SV *v0, const SV *v1, const SV *v2, int band, int nband
     }
     if (minx < sx0) minx = sx0; if (miny < sy0) miny = sy0; if (maxx > sx1) maxx = sx1; if (maxy > sy1) maxy = sy1;
     uint32_t tex_en = R(0x080), om = R(0x107), at = R(0x104), bl = R(0x101);
-    int depth_test = om & 1, depth_func = (int)(om >> 4 & 7), depth_write = (om >> 12) & 1, cmask = (int)(om >> 8 & 15);
+    int lclear, depth_test = om & 1, depth_func = (int)(om >> 4 & 7), depth_write = (om >> 12) & 1, cmask = (int)pica_logic_cmask(om >> 8 & 15, &lclear);
     int depth_on = R(0x114) & 3 || R(0x115) & 3, color_on = (R(0x113) & 15) != 0;
     int blend = (R(0x100) >> 8) & 1;
     /* stencil (0x105/0x106) only with a D24S8 buffer; the test then runs after the alpha test, like the hardware's order */
@@ -893,6 +901,7 @@ static void raster(const SV *v0, const SV *v1, const SV *v2, int band, int nband
                 o.a = clampf(blend_eq(eqa, c.a, d.a, blend_factor(sa, c, d, kblend, 3), blend_factor(da, c, d, kblend, 3)));
                 c = o;
             }
+            if (lclear) c = (C4){ 0, 0, 0, 0 };   /* the logic op Clear (pica_logic_cmask) */
             write_color((uint32_t)x, (uint32_t)y, c, (uint32_t)cmask); n_written++;
         }
         if (depth_on && depth_write) write_depth((uint32_t)x, (uint32_t)y, z);

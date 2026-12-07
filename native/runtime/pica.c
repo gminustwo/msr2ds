@@ -22,6 +22,7 @@ static pthread_mutex_t P = PTHREAD_MUTEX_INITIALIZER;
 
 static FILE *dump_f; static long dump_list = -1;
 
+static int jump_req = -1;   /* write_reg: the list jumps to command buffer 0 or 1 (0x23C, 0x23D) */
 static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
     if (dump_f) fprintf(dump_f, "%03x %08x %x\n", id, value, mask);
     {   /* PWR_PICA_REGLOG=<hex reg>[,<hex reg>...]: log every write to those registers with the list number */
@@ -39,7 +40,9 @@ static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
     uint32_t m = (mask & 1 ? 0xffu : 0) | (mask & 2 ? 0xff00u : 0) | (mask & 4 ? 0xff0000u : 0) | (mask & 8 ? 0xff000000u : 0);
     regs[id] = (regs[id] & ~m) | (value & m);
     if (id >= 0x232 || (id >= 0x1C5 && id <= 0x1CF) || id == 0x0E6 || (id >= 0x0E8 && id <= 0x0EF)) pica_sw_write(id, regs[id]);
-    if ((id == 0x22E || id == 0x22F) && (value & 1)) {
+    /* any write starts the draw, whatever its value (as on the PICA and in Azahar; from 3DNewLand, where Super Mario 3D
+       Land's effect library writes 0 and its particles were never drawn) */
+    if (id == 0x22E || id == 0x22F) {
         {   /* first real use of fog / gas / stencil (none seen in the title, menus, trial flight or the first mission): say where */
             static int seen[3]; int fm = regs[0x0E0] & 7, k = fm == 5 ? 0 : fm == 7 ? 1 : (regs[0x105] & 1) && (regs[0x116] & 3) == 3 ? 2 : -1;
             if (k >= 0 && !seen[k]) { seen[k] = 1; static const char *nm[3] = { "fog", "gas (not implemented)", "stencil" };
@@ -59,7 +62,7 @@ static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
         n_draws++; pica_sw_draw(id == 0x22F);
         if (tfog || tst) { regs[0x0E0] = s0e0; regs[0x0E1] = s0e1; regs[0x105] = s105; regs[0x106] = s106; }
     }
-    if (id == 0x23C || id == 0x23D) { static int once; if (!once) { once = 1; fprintf(stderr, "pica: command-buffer jump used (not implemented)\n"); } }
+    if (id == 0x23C || id == 0x23D) jump_req = (int)(id - 0x23C);   /* a jump to command buffer 0 or 1 (pica_run_buf) */
 }
 
 /* buf holds the list's bytes: guest memory, or the copy gsp.c took when the game queued the list */
@@ -91,14 +94,26 @@ void pica_run_buf(const uint8_t *buf, uint32_t va, uint32_t size) {
             q += 8 + 4 * x + ((x & 1) ? 4 : 0);
         }
     }
-    uint32_t p = va, end = va + size;
+    uint32_t p = va, end = va + size, jumps = 0;
+    jump_req = -1;
     while (p + 8 <= end) {
         uint32_t param = LW(p), hdr = LW(p + 4);
         uint32_t id = hdr & 0xffff, mask = (hdr >> 16) & 15, extra = (hdr >> 20) & 0xff, consec = hdr >> 31;
         write_reg(id, param, mask);
         p += 8;
-        for (uint32_t i = 0; i < extra; i++, p += 4) write_reg(consec ? id + 1 + i : id, LW(p), mask);
+        for (uint32_t i = 0; i < extra && jump_req < 0; i++, p += 4) write_reg(consec ? id + 1 + i : id, LW(p), mask);
         if (extra & 1) p += 4;   /* keep 8-byte alignment */
+        if (jump_req >= 0) {   /* the list goes on in command buffer 0 or 1 (its address and size in 8-byte units: 0x23A/0x23B,
+                                  0x238/0x239); the rest of this one is left, as on the PICA. Read from guest memory as it is now
+                                  (from recomp-force: Federation Force chains its lists so, and Super Mario 3D Land its 3D scenes). */
+            const int b = jump_req; jump_req = -1;
+            const uint32_t to = pa_to_va((regs[0x23A + b] & 0x1fffffffu) << 3), n = (regs[0x238 + b] & 0x1fffffu) << 3;
+            if (!to || !n || ++jumps > 4096) {
+                static int told; if (told++ < 5) fprintf(stderr, "pica: list %u: a jump to %08x (%u bytes) not taken\n", n_lists, to, n);
+                break;
+            }
+            buf = g_mem + to; va = to; p = to; end = to + n;
+        }
     }
     pica_sw_imm_flush();
     if (pica_vk_enabled()) pica_vk_flush();
@@ -114,3 +129,9 @@ void pica_run_buf_timed(const uint8_t *buf, uint32_t va, uint32_t size) {
 }
 
 void pica_stats(uint32_t *lists, uint32_t *draws) { *lists = n_lists; *draws = n_draws; }
+
+/* pica_int.h pica_logic_cmask: a logic op the renderers draw as Copy (once each) */
+void pica_logic_op_unsupported(uint32_t op) {
+    static uint32_t told;
+    if (op < 16 && !(told >> op & 1)) { told |= 1u << op; fprintf(stderr, "pica: logic op %u drawn as Copy\n", op); }
+}

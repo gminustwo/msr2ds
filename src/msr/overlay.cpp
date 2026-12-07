@@ -1083,6 +1083,17 @@ void Overlay::DrawControls(float scale, float label_width,
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             Act(OverlayAction::Kind::TriggerPress, press);
         }
+        // msr-native: the left stick's dead zone (round), shown at once and saved when let go
+        int dead = snapshot.stick_deadzone;
+        Label("Stick dead zone", label_width);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::SliderInt("##stickdead", &dead, 0, 30, "%d%% of its travel")) {
+            std::scoped_lock lock{mutex};
+            controls.stick_deadzone = dead;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            Act(OverlayAction::Kind::StickDeadzone, dead);
+        }
     }
 
     // The reference, at the page's end: msr-native names the keys or buttons of the device in use (ButtonGlyphs::Keys)

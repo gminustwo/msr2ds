@@ -1520,7 +1520,10 @@ int pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     if (!gl_here()) return 0;
     /* tiled RGBA8 -> linear RGB8, no flip or scaling: the whole target or its first oh memory lines (the bottom screen's
        320 of 400), from the target drawn last at that address that holds them */
-    if (((flags >> 8) & 7) != 0 || ((flags >> 12) & 7) != 1 || (flags & 0x0300000Bu) || iw != ow || !oh || oh > ih) return 0;
+    /* RGB8 (Samus Returns), or RGB565 for a whole target (Super Mario 3D Land's top screen: until 2026-12-05 it came
+       from the CPU's copy at 1x at every internal resolution; its bottom screen, a part of its target, stays that) */
+    const uint32_t ofmt = (flags >> 12) & 7;
+    if (((flags >> 8) & 7) != 0 || (ofmt != 1 && !(ofmt == 2 && oh == ih)) || (flags & 0x0300000Bu) || iw != ow || !oh || oh > ih) return 0;
     Surf *src = NULL;
     for (int i = 0; i < nsurf; i++) {
         Surf *c = &surfs[i];
@@ -1538,7 +1541,7 @@ int pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     if (!scans[k].tex || scans[k].tw != W || scans[k].th != H) {
         tex_delete(&scans[k].tex);
         scans[k].tex = tex_new(W, H, 0, 1);
-        scans[k].addr = out; scans[k].w = ow; scans[k].h = oh; scans[k].tw = W; scans[k].th = H; scans[k].end = out + ow * oh * 3;
+        scans[k].addr = out; scans[k].w = ow; scans[k].h = oh; scans[k].tw = W; scans[k].th = H; scans[k].end = out + ow * oh * obpp[ofmt];
     }
     if (scan_shown) { glWaitSync(scan_shown, 0, GL_TIMEOUT_IGNORED); glDeleteSync(scan_shown); scan_shown = NULL; }   /* after the presenter's reads */
     const GLint y0 = (GLint)((src->h - oh) * S);   /* memory line y is texture row h - 1 - y: the lines are the last oh rows */
@@ -1832,7 +1835,7 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         d.sfac[0] = bfac(bl >> 16 & 15); d.dfac[0] = bfac(bl >> 20 & 15); d.eq[0] = beq(bl & 7);
         d.sfac[1] = bfac(bl >> 24 & 15); d.dfac[1] = bfac(bl >> 28 & 15); d.eq[1] = beq(bl >> 8 & 7);
         d.bc[0] = (kc & 255) / 255.f; d.bc[1] = (kc >> 8 & 255) / 255.f; d.bc[2] = (kc >> 16 & 255) / 255.f; d.bc[3] = (kc >> 24) / 255.f;
-        d.cmask = (uint8_t)(color_on ? (om >> 8) & 15 : 0);
+        d.cmask = (uint8_t)(color_on ? pica_logic_cmask((om >> 8) & 15, NULL) : 0);
         /* PICA writes depth with the test off (the game's depth-clearing quads); OpenGL only with it on: ALWAYS then */
         d.dt = (uint8_t)(depth_on && (om & 1)); d.dw = (uint8_t)(depth_on && ((om >> 12) & 1)); d.dfn = compare[om >> 4 & 7];
         if (d.dw && !d.dt) { d.dt = 1; d.dfn = GL_ALWAYS; }

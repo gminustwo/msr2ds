@@ -8,6 +8,25 @@ typedef struct { float x, y, z, w; } V4;
 typedef struct { V4 pos; V4 col; float uv[3][2]; float tw; V4 quat; float view[3]; } Vtx;
 
 extern uint32_t pica_regs[0x300];
+/* The color channels a draw writes (0x107 bits 8-11 as cmask), given the logic op: with blending off (0x100 bit 8) the
+   PICA writes through the logic op of 0x102 (Azahar: glLogicOp). Copy writes the color as drawn; NoOp (6) keeps the
+   framebuffer's: Super Mario 3D Land draws its stencil shadow volumes so, with color writes on, and they had come out as
+   black pillars under every character. Clear (0) is drawn as black by the callers (*clear set); the others (bitwise
+   ops on the framebuffer, not seen) as Copy, logged once. */
+static inline uint32_t pica_logic_cmask(uint32_t cmask, int *clear) {
+    if (clear) *clear = 0;
+    if ((pica_regs[0x100] >> 8) & 1) return cmask;   /* blending: no logic op */
+    switch (pica_regs[0x102] & 15) {
+    case 3: return cmask;                             /* Copy */
+    case 6: return 0;                                 /* NoOp */
+    case 0: if (clear) *clear = 1; return cmask;      /* Clear */
+    default: {
+        extern void pica_logic_op_unsupported(uint32_t op);
+        pica_logic_op_unsupported(pica_regs[0x102] & 15);
+        return cmask;
+    }
+    }
+}
 /* the fragment shader's SC_TEXEN (pica_vk.c, pica_gl.c): 0x080's texture units and unit 2's coordinates, and for each
    unit on, whether it clamps to its border color on s (bit 16 + 2 * unit) and t (17 + 2 * unit) (wrap mode 1): a unit
    without that samples with no range check or parameter read (shaders/pica.frag sample_unit) */

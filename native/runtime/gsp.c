@@ -318,9 +318,11 @@ static uint64_t gxs_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC
 
 static int vblank_held;   /* a VBlank held back below: delivered once the worker has caught up (under G) */
 static uint64_t vblank_held_at;
+static uint64_t vblank_given_at; static unsigned vblanks_given;   /* (the hang report: were the VBlanks still given?) */
 static void deliver_vblank(void) {   /* under G */
     k_ev(0x21, 0, 0);
     vblank_held = 0;
+    vblank_given_at = gxs_now(); vblanks_given++;
     if (vblank_held_at) { g_gsp_vblank_late_ns += gxs_now() - vblank_held_at; vblank_held_at = 0; }
     stereo_slider();
     if (shmem && shmem->addr) { take_fb_info(0); take_fb_info(1); }
@@ -913,6 +915,10 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
 
 void gsp_hang_report(void) {
     fprintf(stderr, "hang: gsp gx_busy %d gx_pending %d irq_hold %d nheld %d snapshots %d\n", gx_busy, gx_pending, irq_hold, nheld, snap_n);
+    /* the VBlanks: a game's frame pacing waits on its VSync count, which only they move (3DNewLand, 2026-12-05: its main
+       thread kept yielding at 0x1CEF3C for one that never came) */
+    fprintf(stderr, "hang: gsp VBlanks: %u ticks, %u held back, %u given, the last given %.0f ms ago%s\n", g_gsp_vblanks, g_gsp_vblanks_held,
+            vblanks_given, vblank_given_at ? (double)(gxs_now() - vblank_given_at) / 1e6 : -1.0, vblank_held ? ", one held back now" : "");
     for (int t = 0; shmem && shmem->addr && t < nthreads; t++)
         fprintf(stderr, "hang:  gsp thread %d: interrupt queue header %08x, GX queue header %08x, event %s\n", t,
                 rd32(sh() + 0x40u * (uint32_t)t), rd32(sh() + 0x800u + 0x200u * (uint32_t)t), events[t] ? (events[t]->signaled ? "signaled" : "clear") : "none");
