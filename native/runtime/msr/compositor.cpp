@@ -1405,7 +1405,11 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
     // and back in (half a second). Now the panel stays, its background with it, the last page's contents fading out in
     // 0.12 s and the next page's in as it comes, every frame drawn from the game's interface at the game's rate. Not
     // past 0.8 s, nor once play is back.
-    const bool pause_page = state == P::Bottom::Menu &&
+    // (Not the game's own screens over play, an elevator's map among them, though the touch screen reads as the map pins
+    // page: when the map went, the panel held 0.8 s on the last screen kept for it, the file select's Continue if the
+    // state was loaded there, then its blue backdrop alone; 2026-12-06, the user: "the continune screen is there for
+    // some reason")
+    const bool pause_page = state == P::Bottom::Menu && !st.corner && !st.menu_unasked &&
                             (page == P::Page::PauseMap || page == P::Page::PauseSamus || page == P::Page::MapPins);
     if (pause_page && !GuiCopy() && !gui_now.empty()) {
         if (st.pause_bridge_us >= 0) st.pause_arrive_us = now_us;
@@ -1417,6 +1421,8 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
     if (pause_bridge && st.pause_bridge_us < 0) st.pause_bridge_us = now_us;
     if (!pause_bridge && !pause_page) st.pause_bridge_us = -1;
     if (state == P::Bottom::Hud) st.pause_seen_us = -1;
+    // ...and the screen kept for a panel fading out, once play is back and the panel is gone: no later panel shows it
+    if (state == P::Bottom::Hud && st.panel_alpha <= 0.f) gui_last.clear();
     const bool show_panel = (state == P::Bottom::Menu && !st.abilities_hold && !st.corner) || forced || map_focus || pause_bridge;
     const bool show_prompt = prompt && !forced && !pausing && !resuming && now_us - st.prompt_foreign_us >= 300'000;
     const float fade = FadePerSecond * seconds;
