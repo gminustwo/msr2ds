@@ -1305,7 +1305,67 @@ static void gl_close(void) {
 }
 #endif
 
+/* Windows: the controllers' update (SDL_JoystickUpdate) on a thread of its own. Any HID device coming or going (Steam
+   Input's virtual pads do, as its configurations change) makes SDL look through DirectInput and XInput again, 0.3 s and
+   2 s later, for 175 to 300 ms each on the user's PC; on the main thread every one of them held a frame (2026-12-05, a
+   session from Steam: eleven frames of 240-900 ms in a minute). The main thread now reads the pads from SDL's events and
+   its own copies of their ids, types and sticks (gcs_id, gcs_type, gcs_axis), never waiting on SDL's joystick lock while
+   a look runs; the device notifications are on SDL's own thread (SDL_HINT_JOYSTICK_THREAD). (macOS's IOKit callbacks
+   need the thread that made them, and the others never showed it: there video_frame updates them, as before.) */
+#ifdef _WIN32
+#include <objbase.h>
+static SDL_Thread *pad_thread;
+static SDL_atomic_t pad_thread_quit;
+static int SDLCALL pad_thread_main(void *unused) {
+    (void)unused;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);   /* (DirectInput's and Windows.Gaming.Input's objects) */
+    int told = 0;
+    while (!SDL_AtomicGet(&pad_thread_quit)) {
+        const Uint64 t0 = SDL_GetPerformanceCounter();
+        SDL_JoystickUpdate();
+        const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+        if (ms >= 50.0 && told < 20) {
+            told++;
+            fprintf(stderr, "[input] a look for controllers took %.0f ms (a device came or went; on the controllers' thread: the game went on)%s\n",
+                    ms, told == 20 ? "; no more of these" : "");
+        }
+        SDL_Delay(2);   /* (about 500 updates a second: the pads' events reach the next frame) */
+    }
+    CoUninitialize();
+    return 0;
+}
+static void pad_thread_start(void) {
+    SDL_AtomicSet(&pad_thread_quit, 0);
+    if (!(pad_thread = SDL_CreateThread(pad_thread_main, "controllers", NULL)))
+        fprintf(stderr, "video: the controllers' thread: %s (they are updated each frame instead)\n", SDL_GetError());
+}
+static void pad_thread_stop(void) {
+    if (!pad_thread) return;
+    SDL_AtomicSet(&pad_thread_quit, 1);
+    SDL_WaitThread(pad_thread, NULL);
+    pad_thread = NULL;
+}
+#else
+static const void *const pad_thread = NULL;
+static void pad_thread_start(void) {}
+static void pad_thread_stop(void) {}
+#endif
+
 int video_init(int scale) {
+#ifndef __ANDROID__
+    /* Steam's shader pre-caching layer (Fossilize, VK_LAYER_VALVE_steam_fossilize), which Steam turns on for what it
+       starts: it records every pipeline made for Steam's own games' caches, of no use to a shortcut that keeps its own
+       (pica_vk.c's pipeline cache), and it slowed this one's first start from Steam: its saved pipelines took 8.8 s to
+       load where they take 0.07 (2026-12-05). Left out by the variable its manifest names; Steam's overlay stays. */
+    if (getenv("ENABLE_VK_LAYER_VALVE_steam_fossilize_1") && !getenv("DISABLE_VK_LAYER_VALVE_steam_fossilize_1")) {
+#ifdef _WIN32
+        _putenv_s("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1");
+#else
+        setenv("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1", 1);
+#endif
+        fprintf(stderr, "video: Steam's shader pre-caching layer left out (the game keeps its own pipeline cache)\n");
+    }
+#endif
     /* every pad's face buttons by position (A = bottom), as input.c, glyphs.cpp and the settings take them: SDL 2 names a
        Nintendo pad's by label unless told (its A, on the right, came as SDL's A, the bottom button) */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
@@ -1328,7 +1388,11 @@ int video_init(int scale) {
        set by the player wins (A/B) */
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
 #endif
+#ifdef _WIN32
+    SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");   /* the device notifications on SDL's thread (pad_thread_main) */
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | (g_input_none ? 0 : SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK))) { fprintf(stderr, "video: SDL_Init: %s\n", SDL_GetError()); return -1; }
+    if (!g_input_none) pad_thread_start();
     static const int cw[L_COUNT] = { TOP_W, TOP_W + BOT_W, TOP_W + BOT_W / 2, TOP_W, BOT_W, 0, TOP_W }, chh[L_COUNT] = { 2 * SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, 2 * SCR_H };
 #ifndef __ANDROID__
     if (opt_layout != L_SINGLE) {   /* the screens' window smaller till it fits the display (3DS mode's stacked screens
@@ -1460,16 +1524,23 @@ int video_vsync(void) { return opt_vsync; }
    sticks are read, its type names the buttons (msr/glyphs.cpp) */
 #define MAX_PADS 4
 static SDL_GameController *gcs[MAX_PADS], *gc; static SDL_Joystick *joy;
+/* what the main thread knows of them without asking SDL (Windows: pad_thread_main may hold its joystick lock through a
+   look for devices): their ids and types from their opening, their sticks and triggers from their events */
+static SDL_JoystickID gcs_id[MAX_PADS]; static int gcs_type[MAX_PADS]; static Sint16 gcs_axis[MAX_PADS][SDL_CONTROLLER_AXIS_MAX];
+static SDL_JoystickID joy_id = -1; static int joy_naxes; static Sint16 joy_axis[8];
 int video_pad_connected(void) { return gc || joy; }
+static int pad_slot(const SDL_GameController *c) { for (int i = 0; i < MAX_PADS; i++) if (c && gcs[i] == c) return i; return -1; }
 static SDL_GameController *pad_of(SDL_JoystickID id) {
-    for (int i = 0; i < MAX_PADS; i++) if (gcs[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gcs[i])) == id) return gcs[i];
+    for (int i = 0; i < MAX_PADS; i++) if (gcs[i] && gcs_id[i] == id) return gcs[i];
     return NULL;
 }
 static void pad_used(SDL_GameController *c) {   /* this pad was used: its sticks are read, its type names the buttons */
-    if (!c) return;
+    const int i = pad_slot(c);
+    if (i < 0) return;
     gc = c;
-    msr_input_device(1, (int)SDL_GameControllerGetType(c));
+    msr_input_device(1, gcs_type[i]);
 }
+static Sint16 pad_axis(SDL_GameController *c, SDL_GameControllerAxis a) { const int i = pad_slot(c); return i >= 0 ? gcs_axis[i][a] : 0; }
 int video_pad_any_held(void) {   /* for a new binding: the button that chose the row comes up first */
     if (gc) for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) if (SDL_GameControllerGetButton(gc, (SDL_GameControllerButton)b)) return 1;
     return 0;
@@ -1622,6 +1693,8 @@ static void pad_open(int idx) {
             static const char *const types[] = { "unknown", "Xbox 360", "Xbox One", "PS3", "PS4", "Nintendo Switch Pro", "virtual", "PS5",
                                                  "Amazon Luna", "Google Stadia", "NVIDIA Shield", "Joy-Con (L)", "Joy-Con (R)", "Joy-Con pair" };
             int t = (int)SDL_GameControllerGetType(gcs[i]);
+            gcs_id[i] = id; gcs_type[i] = t;
+            for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++) gcs_axis[i][a] = SDL_GameControllerGetAxis(gcs[i], (SDL_GameControllerAxis)a);
             char about[200]; pad_describe(SDL_GameControllerGetJoystick(gcs[i]), SDL_GameControllerHasSensor(gcs[i], SDL_SENSOR_GYRO), about, sizeof about);
             fprintf(stderr, "pwr: controller opened: %s (%s; %s)\n", SDL_GameControllerName(gcs[i]), t >= 0 && t < (int)(sizeof types / sizeof *types) ? types[t] : "?", about);
             if (!gc) pad_used(gcs[i]);   /* the first one names the buttons until another is used */
@@ -1631,6 +1704,9 @@ static void pad_open(int idx) {
     }
     if (gc || joy) return;
     if ((joy = SDL_JoystickOpen(idx))) {
+        joy_id = SDL_JoystickInstanceID(joy);
+        joy_naxes = SDL_JoystickNumAxes(joy); if (joy_naxes > 8) joy_naxes = 8;
+        for (int a = 0; a < joy_naxes; a++) joy_axis[a] = SDL_JoystickGetAxis(joy, a);
         char about[200]; pad_describe(joy, 0, about, sizeof about);
         fprintf(stderr, "pwr: controller opened: %s (joystick, %d buttons, %d axes, %d hats; %s)\n", SDL_JoystickName(joy), SDL_JoystickNumButtons(joy),
                 SDL_JoystickNumAxes(joy), SDL_JoystickNumHats(joy), about);
@@ -1638,13 +1714,13 @@ static void pad_open(int idx) {
 }
 static void pad_axes(void) {
     int x, y, rx, ry;
-    if (gc) {
-        x = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX); y = -SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
-        rx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX); ry = -SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
+    if (gc) {   /* (the sticks as their events left them: pad_axis) */
+        x = pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTX); y = -pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+        rx = pad_axis(gc, SDL_CONTROLLER_AXIS_RIGHTX); ry = -pad_axis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
     } else if (joy) {   /* raw pads: axes 0/1 left stick; right stick 3/4 on six-axis pads (2 is a trigger), else 2/3 */
-        int na = SDL_JoystickNumAxes(joy), r0 = na >= 6 ? 3 : 2;
-        x = na > 0 ? SDL_JoystickGetAxis(joy, 0) : 0; y = na > 1 ? -SDL_JoystickGetAxis(joy, 1) : 0;
-        rx = na > r0 ? SDL_JoystickGetAxis(joy, r0) : 0; ry = na > r0 + 1 ? -SDL_JoystickGetAxis(joy, r0 + 1) : 0;
+        int na = joy_naxes, r0 = na >= 6 ? 3 : 2;
+        x = na > 0 ? joy_axis[0] : 0; y = na > 1 ? -joy_axis[1] : 0;
+        rx = na > r0 ? joy_axis[r0] : 0; ry = na > r0 + 1 ? -joy_axis[r0 + 1] : 0;
     } else return;
     input_pad_stick(x, y);
     input_pad_rstick(rx, ry);   /* the D-pad when the Aeion abilities are on the right stick (input.c) */
@@ -2158,8 +2234,10 @@ int video_frame(void) {
     float msx = ww > 0 ? (float)dw0 / (float)ww : 1.f, msy = wh > 0 ? (float)dh0 / (float)wh : 1.f;   /* the overlay's mouse: drawable pixels */
     /* (the stages: main.c's long-frame lines) */
 #ifdef SDL_HINT_AUTO_UPDATE_JOYSTICKS
-    stage_set(STAGE_MAIN, "updating the controllers (SDL_JoystickUpdate: their state, a scan after a device change)");
-    SDL_JoystickUpdate();   /* (not by SDL_PollEvent: video_init) */
+    if (!pad_thread) {   /* (Windows: on the controllers' thread, pad_thread_main) */
+        stage_set(STAGE_MAIN, "updating the controllers (SDL_JoystickUpdate: their state, a scan after a device change)");
+        SDL_JoystickUpdate();   /* (not by SDL_PollEvent: video_init) */
+    }
 #endif
     while (stage_set(STAGE_MAIN, "reading the window's messages (SDL_PollEvent)"), SDL_PollEvent(&e)) {
         stage_set(STAGE_MAIN, "handling a window or controller event");
@@ -2209,7 +2287,7 @@ int video_frame(void) {
             }
             break;
         }
-        case SDL_JOYDEVICEREMOVED: if (joy && e.jdevice.which == SDL_JoystickInstanceID(joy)) { fprintf(stderr, "pwr: controller removed: %s\n", SDL_JoystickName(joy) ? SDL_JoystickName(joy) : "?"); SDL_JoystickClose(joy); joy = NULL; input_pad_stick(0, 0); input_pad_release(); } break;
+        case SDL_JOYDEVICEREMOVED: if (joy && e.jdevice.which == joy_id) { fprintf(stderr, "pwr: controller removed: %s\n", SDL_JoystickName(joy) ? SDL_JoystickName(joy) : "?"); SDL_JoystickClose(joy); joy = NULL; input_pad_stick(0, 0); input_pad_release(); } break;
         case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP: if (g_input_none) break;
             {   /* Samus Returns' touch navigation (T on the keyboard; L3 in menus until 2026-11-17, the user: "Remove the L3
                    stick pointer control. It's no longer needed": the D-pad reaches the touch screen's buttons); while on,
@@ -2238,6 +2316,8 @@ int video_frame(void) {
         case SDL_CONTROLLERAXISMOTION: if (!g_input_none) {
             {   /* a stick pushed past half way or a trigger pulled: this pad is in use */
                 SDL_GameController *c = pad_of(e.caxis.which);
+                const int s = pad_slot(c);
+                if (s >= 0 && e.caxis.axis < SDL_CONTROLLER_AXIS_MAX) gcs_axis[s][e.caxis.axis] = e.caxis.value;   /* (pad_axis) */
                 if (c && c != gc && (e.caxis.value > 16000 || e.caxis.value < -16000)) pad_used(c);
                 if (c && c != gc) break;   /* another pad's resting sticks are not read */
             }
@@ -2258,7 +2338,10 @@ int video_frame(void) {
         case SDL_JOYBUTTONDOWN: case SDL_JOYBUTTONUP: if (!joy || g_input_none || e.jbutton.button >= 8) break;
             if (opt_select_layout && e.jbutton.button == 6) { if (e.type == SDL_JOYBUTTONDOWN) { if (opt_select_layout == 2) msr_overlay_toggle(); else if (!msr_overlay_visible()) next_layout(); } break; }   /* raw pads: button 6 = Back/Select */
             if (!msr_overlay_visible()) input_pad_button(e.jbutton.button, e.type == SDL_JOYBUTTONDOWN); break;
-        case SDL_JOYAXISMOTION: if (joy && !g_input_none) pad_axes(); break;
+        case SDL_JOYAXISMOTION: if (joy && !g_input_none && e.jaxis.which == joy_id) {
+                if (e.jaxis.axis < joy_naxes) joy_axis[e.jaxis.axis] = e.jaxis.value;
+                pad_axes();
+            } break;
         case SDL_JOYHATMOTION: if (joy && !g_input_none) { input_pad_button(8, e.jhat.value & SDL_HAT_UP); input_pad_button(9, e.jhat.value & SDL_HAT_DOWN);
                                                            input_pad_button(10, e.jhat.value & SDL_HAT_LEFT); input_pad_button(11, e.jhat.value & SDL_HAT_RIGHT); } break;
         case SDL_KEYDOWN: case SDL_KEYUP:
@@ -2323,7 +2406,7 @@ int video_frame(void) {
     mouse_frame(rt);
     {   /* touch navigation: the left stick steps or glides; the game's input comes back once nothing is held */
         float sx = 0, sy = 0;
-        if (gc) { sx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f; sy = -SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f; }
+        if (gc) { sx = pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f; sy = -pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f; }
         if (fabsf(sx) < .25f) sx = 0; if (fabsf(sy) < .25f) sy = 0;
         msr_touch_frame(sx, sy, input_buttons() != 0 || input_stick_active());
     }
@@ -2771,5 +2854,6 @@ void video_shutdown(void) {
 #ifdef MSR_OPENGL
     if (use_gl) vgl_shutdown();
 #endif
+    pad_thread_stop();
     SDL_Quit();
 }
