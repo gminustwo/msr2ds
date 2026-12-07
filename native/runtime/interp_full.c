@@ -167,6 +167,19 @@ static int vfp_data(CPU *c, uint32_t w) {
     uint32_t vd = (w >> 12) & 15, vn = (w >> 16) & 15, vm = w & 15;
     uint32_t sd = vd << 1 | D, sn = vn << 1 | N, sm = vm << 1 | M, dd = vd, dn = vn, dm = vm;   /* VFPv2: D0-D15 */
     uint32_t opc = p << 3 | q << 2 | r << 1 | s;
+    if (opc == 0xE && !(w & 0xB0)) {   /* VMOV.F32/F64 Sd/Dd, #imm: VFPv3's, not the 3DS's VFPv2, but its emulators run it, and
+                                          the 60 FPS patch's own code uses it (vmov.f32 s6, #0.5) */
+        const uint32_t imm8 = vn << 4 | vm, b6 = (imm8 >> 6) & 1;
+        if (dbl) {
+            const uint64_t u = (uint64_t)(imm8 >> 7) << 63 | (uint64_t)!b6 << 62 | (b6 ? 0xFFull : 0) << 54 |
+                               (uint64_t)((imm8 >> 4) & 3) << 52 | (uint64_t)(imm8 & 15) << 48;
+            double v; memcpy(&v, &u, 8); dset(c, dd, v);
+        } else {
+            const uint32_t u = (imm8 >> 7) << 31 | (uint32_t)!b6 << 30 | (b6 ? 0x1Fu : 0) << 25 | ((imm8 >> 4) & 3) << 23 | (imm8 & 15) << 19;
+            float v; memcpy(&v, &u, 4); sset(c, sd, v);
+        }
+        return 0;
+    }
     if (opc != 0xF) {
         if (dbl) {
             double a = df(c, dn), b = df(c, dm), d = df(c, dd), x;
