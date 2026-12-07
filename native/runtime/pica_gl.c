@@ -1520,7 +1520,10 @@ int pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     if (!gl_here()) return 0;
     /* tiled RGBA8 -> linear RGB8, no flip or scaling: the whole target or its first oh memory lines (the bottom screen's
        320 of 400), from the target drawn last at that address that holds them */
-    if (((flags >> 8) & 7) != 0 || ((flags >> 12) & 7) != 1 || (flags & 0x0300000Bu) || iw != ow || !oh || oh > ih) return 0;
+    /* RGB8 (Samus Returns), or RGB565 for a whole target (Super Mario 3D Land's top screen: until 2026-12-05 it came
+       from the CPU's copy at 1x at every internal resolution; its bottom screen, a part of its target, stays that) */
+    const uint32_t ofmt = (flags >> 12) & 7;
+    if (((flags >> 8) & 7) != 0 || (ofmt != 1 && !(ofmt == 2 && oh == ih)) || (flags & 0x0300000Bu) || iw != ow || !oh || oh > ih) return 0;
     Surf *src = NULL;
     for (int i = 0; i < nsurf; i++) {
         Surf *c = &surfs[i];
@@ -1538,7 +1541,7 @@ int pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     if (!scans[k].tex || scans[k].tw != W || scans[k].th != H) {
         tex_delete(&scans[k].tex);
         scans[k].tex = tex_new(W, H, 0, 1);
-        scans[k].addr = out; scans[k].w = ow; scans[k].h = oh; scans[k].tw = W; scans[k].th = H; scans[k].end = out + ow * oh * 3;
+        scans[k].addr = out; scans[k].w = ow; scans[k].h = oh; scans[k].tw = W; scans[k].th = H; scans[k].end = out + ow * oh * obpp[ofmt];
     }
     if (scan_shown) { glWaitSync(scan_shown, 0, GL_TIMEOUT_IGNORED); glDeleteSync(scan_shown); scan_shown = NULL; }   /* after the presenter's reads */
     const GLint y0 = (GLint)((src->h - oh) * S);   /* memory line y is texture row h - 1 - y: the lines are the last oh rows */

@@ -1743,10 +1743,13 @@ static void fsr_upscale(int i, const Img *src, Rect *r) {
     barrier_img(t->img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
 
+/* the LCD framebuffer formats the renderers' scan-out copies stand for: RGB8 (Samus Returns), RGB565 (Super Mario 3D
+   Land's top screen) */
+static int scan_format(uint32_t format) { return (format & 7) == 1 || (format & 7) == 2; }
 /* a screen at the 3D internal resolution: un-rotate pica_vk's scan-out image (framebuffer orientation) into hi_scr[i] */
 static const Img *hi_screen(int i, const ScreenSource *s, int screen_w) {
     VkImageView v; uint32_t lw, lh;
-    if (!s->valid || (s->format & 7) != 1 || !pica_vk_scanout(s->addr, &v, &lw, &lh) || lw * (uint32_t)screen_w != lh * SCR_H) return NULL;
+    if (!s->valid || !scan_format(s->format) || !pica_vk_scanout(s->addr, &v, &lw, &lh) || lw * (uint32_t)screen_w != lh * SCR_H) return NULL;
     Img *t = &hi_scr[i];
     if (t->w != lh || t->h != lw) {
         img_free(t);
@@ -1898,8 +1901,8 @@ static int gl_frame(int dw, int dh, const ScreenSource *top, const ScreenSource 
         f.toast = toast_px; toast_dirty = 0; toast_w = f.toast_w;
     }
     f.toast_show = toast_w && !msr_overlay_visible() && now_s() < toast_until;
-    f.scan_top = top->valid && (top->format & 7) == 1 ? top->addr : 0;
-    f.scan_bottom = bottom->valid && (bottom->format & 7) == 1 ? bottom->addr : 0;
+    f.scan_top = top->valid && scan_format(top->format) ? top->addr : 0;
+    f.scan_bottom = bottom->valid && scan_format(bottom->format) ? bottom->addr : 0;
     vgl_frame(&f);
     g_vid_presented++;
     return 1;

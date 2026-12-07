@@ -2071,7 +2071,10 @@ int pica_vk_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     if (state != 1) return 0;
     /* the per-frame scan-out copies only: tiled RGBA8 -> linear RGB8, no flip/scale (see gsp.c display_transfer), the whole
        target or its first oh memory lines (the bottom screen's: 320 of 400) */
-    if (((flags >> 8) & 7) != 0 || ((flags >> 12) & 7) != 1 || (flags & 0x0300000Bu) || iw != ow || !oh || oh > ih) return 0;
+    /* RGB8 (Samus Returns), or RGB565 for a whole target (Super Mario 3D Land's top screen: until 2026-12-05 it came
+       from the CPU's copy at 1x at every internal resolution; its bottom screen, a part of its target, stays that) */
+    const uint32_t ofmt = (flags >> 12) & 7;
+    if (((flags >> 8) & 7) != 0 || (ofmt != 1 && !(ofmt == 2 && oh == ih)) || (flags & 0x0300000Bu) || iw != ow || !oh || oh > ih) return 0;
     /* the target drawn last at that address that holds those lines: Samus Returns draws its bottom screen as a 240x320
        target at the address of its 240x400 scene (already shown on the top screen) and copies the first 320 of 400 lines.
        Memory line y is image row h - 1 - y (fb_off): the lines are the image's last oh rows. Until 2026-11-02 the bottom
@@ -2092,7 +2095,7 @@ int pica_vk_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     uint32_t W = ow * (uint32_t)cur_scale, H = oh * (uint32_t)cur_scale;
     if (!scans[k].im.img) {
         if (img_create(&scans[k].im, W, H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT))   /* (the bottom screen's read-back blits from it) */ { memset(&scans[k], 0, sizeof scans[k]); pthread_mutex_unlock(&scan_lock); return 0; }
-        scans[k].addr = out; scans[k].w = ow; scans[k].h = oh; scans[k].end = out + ow * oh * 3;
+        scans[k].addr = out; scans[k].w = ow; scans[k].h = oh; scans[k].end = out + ow * oh * obpp[ofmt];
     }
     int sc = scan_next; scan_next = (scan_next + 1) % NSCAN_CB;
     VkCommandBuffer cb_scan = cb_scans[sc]; VkFence scan_fence = scan_fences[sc];   /* (its last use: two frames ago) */
