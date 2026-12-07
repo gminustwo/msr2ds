@@ -2373,7 +2373,9 @@ static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         if (f24(R(0x041)) == 120.f && f24(R(0x043)) == 200.f) {   /* the top screen's viewport */
             /* World draws (depth-tested, not the shadow mode): the widescreen squeeze and the zoom, times the gain the game's
                field of view was widened by for them (msr/camera_fov.cpp: the same picture, and the game culls for the
-               zoomed view). Shadow-mode draws made with the camera's projection: the gain alone (as before: not zoomed).
+               zoomed view); those of a camera whose field of view was not widened (the elevator's ride), the squeeze
+               alone, as the game frames them. Shadow-mode draws made with the camera's projection: the gain alone (as
+               before: not zoomed).
                Draws without depth test (the sky, the post-processing's screen quads) stay as they are: the game sizes them
                for its field of view, wider or not. */
             static float world_px;   /* the camera's projection (x scale) in the last world draw */
@@ -2381,10 +2383,13 @@ static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             const int camera = c3.x == 0.f && c3.y == 0.f && c3.z == -1.f && c3.w == 0.f, depth = R(0x107) & 1, shadow = (R(0x100) & 3) == 3;
             const float px = -pica_vs_cf[1].x;
             if (depth && !shadow) {
-                msr_world_scale(&msx, &msy);
-                if (camera) { float g = msr_fov_gain(px); msx *= g; msy *= g; world_px = px; }
+                const float g = camera ? msr_fov_gain(px) : 1.f;
+                if (g > 0.f) { msr_world_scale(&msx, &msy); msx *= g; msy *= g; }
+                else msr_ui_scale(&msx, &msy);   /* a camera the hooks did not widen (the elevator's ride): as the game frames it */
+                if (camera) world_px = px;
             } else if (depth && camera && world_px > 0.f && fabsf(px - world_px) < 1e-3f * world_px) {
-                msx = msy = msr_fov_gain(px);
+                const float g = msr_fov_gain(px);
+                msx = msy = g > 0.f ? g : 1.f;
             } else if (!depth && vcache && pica_top_ui()) {
                 pica_top_ui_scale(vcache, vlist_slot, nvlist, &msx, &msy);   /* the game's interface (pica_sw.c) */
             }

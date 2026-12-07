@@ -84,7 +84,7 @@ extern "C" int msr_map_marker(float* x, float* y) {
 // scanner and one other caller (0x49B5D4, 0x51019C) use +0x22B the same way. The minimap's update counts the time down and
 // clears both when it runs out (0x508000). 2026-11-14, the user: "when you get the last metroid for an area samus pulls up
 // something on her wrist and I believe its showing something on the bottom map screen"; the compositor then shows the
-// whole bottom screen over the view, as for an elevator's map.
+// whole bottom screen over the view, as for a menu over play.
 extern "C" int msr_map_focus(void) {
     static int supported = -1;
     if (supported < 0) {

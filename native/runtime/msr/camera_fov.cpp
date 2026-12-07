@@ -66,10 +66,11 @@ struct {
     std::atomic<float> gain{1};    // wanted (eased), main thread -> hooks
     float eased = 1;
     double last_s = 0;
-    int supported = -1;
-    std::array<std::atomic<uint64_t>, 8> history{};   // (frame << 32 | gain's bits), 0 = none; read by the GX thread
-    unsigned hist_n = 0;
-    std::atomic<float> published_now{0};   // the game's own current field of view, for the renderer
+    std::atomic<int> supported{-1};
+    // the last set-ups' projections, as the renderer meets them in the draws: (the projection's x scale's bits << 32 |
+    // the gain it was widened by's bits), 0 = none; written by the hooks (game thread), read by the GX thread
+    std::array<std::atomic<uint64_t>, 16> setups{};
+    unsigned setup_n = 0;
     // game thread (hooks): the render camera and the fields of view last handed to it, the game's and the widened one
     u32 render = 0;
     float render_own = 0, render_wide = 0;
@@ -92,9 +93,14 @@ u32 FindCamera() {
     return 0;
 }
 
-void Note(float gain) {
-    u32 bits; std::memcpy(&bits, &gain, 4);
-    cam.history[cam.hist_n++ % cam.history.size()].store(static_cast<uint64_t>(g_gsp_top_swaps) << 32 | bits, std::memory_order_release);
+// A set-up handing the render camera the field of view wide for the game's own: the projection it builds (its x scale,
+// 1 / tan(wide / 2), as the draws carry it) and how much wider than the game's it is
+void Note(float own, float wide) {
+    const float scale = 1.f / std::tan(wide * Rad * .5f), gain = std::tan(wide * Rad * .5f) / std::tan(own * Rad * .5f);
+    u32 s, g;
+    std::memcpy(&s, &scale, 4);
+    std::memcpy(&g, &gain, 4);
+    cam.setups[cam.setup_n++ % cam.setups.size()].store(static_cast<uint64_t>(s) << 32 | g, std::memory_order_release);
 }
 
 // The render camera's fields that come from its field of view f (as 0x19997C sets them): the half-angle tangents
@@ -141,10 +147,9 @@ void SetViewHook(CPU* c) {
     float own; std::memcpy(&own, &c->s[0], 4);
     if (!Sane(own)) return;
     const float g = cam.gain.load(std::memory_order_relaxed);
-    cam.published_now.store(own, std::memory_order_relaxed);
-    Note(g);
     const u32 rc = rd32(c->r[0] + SetViewCamera);
     const float wide = g > 1.f ? Widen(own, g) : own;
+    Note(own, wide);
     cam.render = Valid(rc + 0x1EC) ? rc : 0;
     cam.render_own = own;
     cam.render_wide = wide;
@@ -162,21 +167,22 @@ void SetViewHook(CPU* c) {
 
 // Each VBlank (main.c), on the main thread: find the camera, choose the gain the zoom asks for.
 extern "C" void msr_camera_frame(double now) {
-    if (cam.supported < 0) {
-        cam.supported = Vtable && SetViewFn && SetViewReturn && UpdateFn && ManagerFn ? 1 : 0;
+    if (cam.supported.load(std::memory_order_relaxed) < 0) {
+        bool ok = Vtable && SetViewFn && SetViewReturn && UpdateFn && ManagerFn;
         for (std::size_t i = 0; i < VtableWords.size(); ++i)
-            if (rd32(Vtable + 4 + 4 * static_cast<u32>(i)) != VtableWords[i]) cam.supported = 0;
-        if (cam.supported && getenv("PWR_NO_CAMERA_FOV")) cam.supported = 0;
+            if (rd32(Vtable + 4 + 4 * static_cast<u32>(i)) != VtableWords[i]) ok = false;
+        if (ok && getenv("PWR_NO_CAMERA_FOV")) ok = false;
         // push {r4-r6, lr} at both; bl 0x173A70 before its return address; the manager's push {r4-sl, lr}
-        if (cam.supported && (rd32(SetViewFn) != 0xE92D4070u || rd32(SetViewReturn - 4) != msr_word(0x2EB854 - 4, 0xEBFA2086u) || rd32(UpdateFn) != 0xE92D4070u ||
-                              rd32(ManagerFn) != 0xE92D47F0u))
-            cam.supported = 0;
-        if (cam.supported && (!rt_add_call_hook(SetViewFn, SetViewHook) || !rt_add_call_hook(UpdateFn, UpdateHook) ||
-                              !rt_add_call_hook(ManagerFn, ManagerHook)))
-            cam.supported = 0;
-        if (!cam.supported) std::fprintf(stderr, "msr: camera: not this game's version (or off), the zoom scales the picture only\n");
+        if (ok && (rd32(SetViewFn) != 0xE92D4070u || rd32(SetViewReturn - 4) != msr_word(0x2EB854 - 4, 0xEBFA2086u) || rd32(UpdateFn) != 0xE92D4070u ||
+                   rd32(ManagerFn) != 0xE92D47F0u))
+            ok = false;
+        if (ok && (!rt_add_call_hook(SetViewFn, SetViewHook) || !rt_add_call_hook(UpdateFn, UpdateHook) ||
+                   !rt_add_call_hook(ManagerFn, ManagerHook)))
+            ok = false;
+        if (!ok) std::fprintf(stderr, "msr: camera: not this game's version (or off), the zoom scales the picture only\n");
+        cam.supported.store(ok ? 1 : 0, std::memory_order_release);
     }
-    if (!cam.supported) return;
+    if (!cam.supported.load(std::memory_order_relaxed)) return;
     const float seconds = cam.last_s > 0 ? static_cast<float>(std::fmin(now - cam.last_s, .1)) : 0.f;
     cam.last_s = now;
 
@@ -222,31 +228,26 @@ extern "C" void msr_camera_frame(double now) {
     cam.eased += (want - cam.eased) * (1.f - std::exp(-8.f * seconds));
     if (std::fabs(want - cam.eased) < .0005f || msr_credits_showing()) cam.eased = want;   // (the credits: out of play at once)
     cam.gain.store(cam.eased, std::memory_order_relaxed);
-    if (!at) { cam.published_now.store(0.f, std::memory_order_relaxed); Note(1.f); }
 }
 
-// The renderer (pica_vk.c): the gain a draw made with the camera's projection (x scale px) was made with: the game's
-// own current field of view's scale over the draw's, when that lies among the gains of the last frames (the projection
-// lags the fields by a frame or two); otherwise (the game's field of view changing) the gain of two frames before.
+// The renderer (pica_vk.c, pica_gl.c): the gain a draw made with a camera's projection (x scale px) was widened by: that
+// of the last set-up that built this projection (the draws lag the set-ups by a frame or two); 0 when none of the last
+// set-ups did: another camera's, which the hooks never widened, drawn as the game frames it. The elevator's ride is one
+// (its close-up of Samus, a 27-degree view): it took the gain of the camera's last set-up, 2.15 in ultrawide at zoom 0.7,
+// and showed her half again as large as the game does (2026-12-06, the user: "the screen is SUPER ZOOMED in on her").
+// Without the hooks (another version of the game, PWR_NO_CAMERA_FOV) 1: the zoom scales the picture.
 extern "C" float msr_fov_gain(float px) {
-    const unsigned frame = g_gsp_top_swaps;
-    float g2 = 1.f, lo = 4.f, hi = 1.f; unsigned best = 0; bool any = false;
-    for (const auto& h : cam.history) {
-        const uint64_t v = h.load(std::memory_order_acquire);
+    if (cam.supported.load(std::memory_order_acquire) != 1) return 1.f;
+    for (const auto& s : cam.setups) {
+        const uint64_t v = s.load(std::memory_order_acquire);
         if (!v) continue;
-        const unsigned f = static_cast<unsigned>(v >> 32);
-        float g; const u32 bits = static_cast<u32>(v); std::memcpy(&g, &bits, 4);
-        if (f + 4 >= frame && f <= frame) { lo = std::fmin(lo, g); hi = std::fmax(hi, g); }
-        if (f + 2 > frame || (any && f < best)) continue;
-        g2 = g; best = f; any = true;
+        float scale, gain;
+        const u32 sb = static_cast<u32>(v >> 32), gb = static_cast<u32>(v);
+        std::memcpy(&scale, &sb, 4);
+        std::memcpy(&gain, &gb, 4);
+        if (std::fabs(px - scale) <= 2e-3f * scale) return gain >= 1.f && gain < 8.f ? gain : 1.f;
     }
-    if (!any || !(g2 >= 1.f && g2 < 4.f)) g2 = 1.f;
-    const float t = cam.published_now.load(std::memory_order_relaxed);
-    if (Sane(t) && px > 0.f && hi >= lo) {
-        const float r = (1.f / std::tan(t * Rad * .5f)) / px;
-        if (r >= lo - 1e-4f && r <= hi + 1e-4f) return r;
-    }
-    return g2;
+    return 0.f;
 }
 
 // video.c (mouse aiming): Samus on the top screen, in the game's own view (zoom 1, the 3DS's 5:3 frame): *h to the right

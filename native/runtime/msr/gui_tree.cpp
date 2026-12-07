@@ -60,7 +60,7 @@ float dark_shade = 1.f;                        // ...and their dark tiles' color
 std::size_t nodes = 0;
 // The pause map's world map (WorldMapComposition: SR388's areas, the Teleport Station's map too): its opacity this
 // walk. It is there, shown, on the map page as well, at opacity 0.
-constexpr u32 WorldMapComposition = 0x26965E43u;
+constexpr u32 WorldMapComposition = MSR_GUI_WORLD_MAP;
 float world_map_alpha = 0.f;
 // The pause map's view (MinimapHang's rectangle) this walk, and how far past the screen's sides its clip reaches where
 // the view reaches them (the pause screen fitted to a wider window: the map fills it, the compositor's msr_gui_map_margin)
@@ -484,8 +484,9 @@ constexpr u32 MapAnchored[] = {0x1055A6E5u /* MinimapHang */, 0xB9370011u /* Mar
 constexpr u32 LeftAnchored[] = {0xBA47EEF5u /* PercentComposition */, 0xD9FB45AFu /* DescriptionOrnament02 */,
                                 0xE61669C8u /* LabelInfoBig */};
 // Containers whose pieces the compositor tells apart (MsrGuiItem.group): the pause's Controls page, whose icons name
-// play's buttons (compositor.cpp ControlsIcons)
-constexpr u32 GroupContainers[] = {0xB1E17D10u /* ControlsComposition */};
+// play's buttons (compositor.cpp ControlsIcons), and the world map, whose areas an elevator's ride shows in the view's
+// corner without the screen round them (compositor.cpp CornerMap)
+constexpr u32 GroupContainers[] = {0xB1E17D10u /* ControlsComposition */, WorldMapComposition};
 
 void Walk(u32 o, int depth, Clip clip, int anchor = -1, u32 group = 0) {
     if (depth > 32 || ++nodes > MaxNodes || !ValidRange(o, ObjectSize)) return;
