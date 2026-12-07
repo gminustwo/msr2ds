@@ -1188,18 +1188,29 @@ void k_hang_report(void) {
         if (!t) continue;
         fprintf(stderr, "hang:  k%d prio %d%s%s%s", t->index, t->prio, t->beside ? " (beside the game's threads)" : "", t->ready ? " ready" : "",
                 t->finished ? " finished" : "");
-        if (!t->in_svc) { fprintf(stderr, " running guest code (or between svcs) pc %08x lr %08x\n", t->cpu.r[15], t->cpu.r[14]); continue; }
-        fprintf(stderr, " in svc %02x lr %08x r0-r5 %08x %08x %08x %08x %08x %08x", t->svc_num, t->svc_lr,
-                t->svc_r[0], t->svc_r[1], t->svc_r[2], t->svc_r[3], t->svc_r[4], t->svc_r[5]);
         uint32_t hs[8]; int n = 0;
-        if (t->svc_num == 0x24) hs[n++] = t->svc_r[0];
-        if (t->svc_num == 0x25) for (int k = 0; k < (int)t->svc_r[2] && k < 8; k++) hs[n++] = rd32(t->svc_r[1] + 4u * (uint32_t)k);
-        if (t->svc_num == 0x32) { KObject *o = k_obj(t->svc_r[0]); fprintf(stderr, " ipc %s cmd %08x", o && o->svc ? o->svc->name : "?", t->svc_cmd); }
-        if (t->svc_num == 0x22) fprintf(stderr, " arbiter *addr=%d", (int32_t)rd32(t->svc_r[1]));
-        for (int k = 0; k < n; k++) { KObject *o = k_obj(hs[k]);
-            if (!o) { fprintf(stderr, " [%x bad]", hs[k]); continue; }
-            fprintf(stderr, " [%x %s sig %d count %d%s]", hs[k], o->type < 11 ? tn[o->type] : "?", o->signaled, o->count,
-                    o->type == KO_MUTEX && o->owner ? (o->owner->index == 0 ? " owner k0" : " owned") : ""); }
+        if (!t->in_svc) fprintf(stderr, " running guest code (or between svcs) pc %08x lr %08x", t->cpu.r[15], t->cpu.r[14]);
+        else {
+            fprintf(stderr, " in svc %02x lr %08x r0-r5 %08x %08x %08x %08x %08x %08x", t->svc_num, t->svc_lr,
+                    t->svc_r[0], t->svc_r[1], t->svc_r[2], t->svc_r[3], t->svc_r[4], t->svc_r[5]);
+            if (t->svc_num == 0x24) hs[n++] = t->svc_r[0];
+            if (t->svc_num == 0x25) for (int k = 0; k < (int)t->svc_r[2] && k < 8; k++) hs[n++] = rd32(t->svc_r[1] + 4u * (uint32_t)k);
+            if (t->svc_num == 0x32) { KObject *o = k_obj(t->svc_r[0]); fprintf(stderr, " ipc %s cmd %08x", o && o->svc ? o->svc->name : "?", t->svc_cmd); }
+            if (t->svc_num == 0x22) fprintf(stderr, " arbiter *addr=%d", (int32_t)rd32(t->svc_r[1]));
+            for (int k = 0; k < n; k++) { KObject *o = k_obj(hs[k]);
+                if (!o) { fprintf(stderr, " [%x bad]", hs[k]); continue; }
+                fprintf(stderr, " [%x %s sig %d count %d%s]", hs[k], o->type < 11 ? tn[o->type] : "?", o->signaled, o->count,
+                        o->type == KO_MUTEX && o->owner ? (o->owner->index == 0 ? " owner k0" : " owned") : ""); }
+        }
+        {   /* the game's code addresses on its stack (return addresses, mostly): who waits, and for what */
+            extern uint32_t g_text_lo, g_text_hi;
+            const uint32_t sp = t->cpu.r[13]; int shown = 0;
+            for (uint32_t a = sp; a < sp + 0x200 && shown < 10 && g_text_hi > g_text_lo; a += 4) {
+                if (k_region_state(a) == 0) break;
+                const uint32_t w = rd32(a);
+                if (w >= g_text_lo && w < g_text_hi && (w & 3) == 0) { fprintf(stderr, "%s%08x", shown ? " " : " stack:", w); shown++; }
+            }
+        }
         fputc('\n', stderr);
     }
 }
