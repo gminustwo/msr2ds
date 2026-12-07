@@ -35,6 +35,8 @@ void input_set_combo(int which, unsigned mask);  /* taken from the other one if 
 void input_combo_text(int which, char *buf, size_t n);   /* "Back + LB", "" for none */
 void input_set_trigger_press(int percent);       /* 10..90 */
 int input_trigger_press(void);                    /* the press point, % */
+void input_set_stick_deadzone(int percent);       /* the left stick's dead zone, 0..30 % of its travel (default 5) */
+int input_stick_deadzone(void);
 int input_trigger_pulled(int right, int value, int *held);   /* a trigger's axis (0..32767) -> pressed or not, with *held its state */
 void input_pad_button(int pos_button, int down); /* raw joysticks, positional: 0=south 1=east 2=west 3=north 4=L 5=R 6=select 7=start 8..11=dpad up/down/left/right */
 void input_pad_release(void);                   /* the pad went away: its buttons come up */

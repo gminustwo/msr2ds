@@ -1867,7 +1867,11 @@ static void mouse_frame(Rect rt) {
     static SDL_Cursor *cross, *arrow; static int shown = -1, crossed = -1;
     if (!cross) { cross = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR); arrow = SDL_GetDefaultCursor(); }
     const int over = mouse.x >= rt.x && mouse.x < rt.x + rt.w && mouse.y >= rt.y && mouse.y < rt.y + rt.h;
-    const int want_cross = play && over, want_shown = !(play && msr_input_pad_active() && now_s() - mouse.moved > 2.0);
+    /* the pointer: hidden 2 s after the mouse stops in play with a pad in use, and 10 s after it stops anywhere (as the
+       user's ports do; from 3DNewLand); it comes back when the mouse moves */
+    if (mouse.moved == 0) mouse.moved = now_s();   /* (shown at the start, until 10 s pass) */
+    const double idle = now_s() - mouse.moved;
+    const int want_cross = play && over, want_shown = !((play && msr_input_pad_active() && idle > 2.0) || idle > 10.0);
     if (cross && want_cross != crossed) { SDL_SetCursor(want_cross ? cross : arrow); crossed = want_cross; }
     if (want_shown != shown) { SDL_ShowCursor(want_shown ? SDL_ENABLE : SDL_DISABLE); shown = want_shown; }
 #ifndef __ANDROID__

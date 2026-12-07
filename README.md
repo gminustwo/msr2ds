@@ -292,6 +292,9 @@ keys.
   game's own A and B instead.
 - **Aeion abilities on the right stick** (Controls tab): the right stick chooses
   the abilities and the D-pad moves.
+- **Stick dead zone** (Controls tab): how far the left stick moves before Samus does,
+  measured round its middle (5% by default). The mouse pointer hides after 10 seconds
+  without moving, and comes back when it moves.
 - **Copy and Delete on the file select:** open a file, and Down goes through its
   choices on to Copy, then round to Continue again (Up the other way, holding
   either keeps going). Right from Copy is Delete, Left goes back; the one chosen

@@ -140,6 +140,9 @@ static const char *pad_name(int b) {
 /* the triggers' press point (#35: "the second there's any activity on the trigger the action would happen"; the
    Controls tab, settings.ini [native_controls] trigger_press): pressed past it, let go under 60% of it */
 static int trigger_press = 50;
+static int stick_dead = 5;   /* the left stick's dead zone, % of its travel (the user's ports: 0.05 by default) */
+void input_set_stick_deadzone(int percent) { stick_dead = percent < 0 ? 0 : percent > 30 ? 30 : percent; }
+int input_stick_deadzone(void) { return stick_dead; }
 void input_set_trigger_press(int percent) { trigger_press = percent < 10 ? 10 : percent > 90 ? 90 : percent; }
 int input_trigger_press(void) { return trigger_press; }
 int input_trigger_pulled(int right, int value, int *held) {
@@ -329,8 +332,18 @@ void input_update(void) {
     /* the circle pad: its digital directions (keys, and pad buttons bound to it: the D-pad under the right stick option),
        else the analog stick's */
     const int dx = (stick_r || pad_cr) - (stick_l || pad_cl), dy = (stick_u || pad_cu) - (stick_d || pad_cd);
-    const int ax = abs(pad_x) > 6000 || abs(pad_y) > 6000 ? pad_x * CIRCLE_MAX / 32768 : 0;
-    const int ay = abs(pad_x) > 6000 || abs(pad_y) > 6000 ? pad_y * CIRCLE_MAX / 32768 : 0;
+    /* the stick past its dead zone (round: the stick's distance from the middle), scaled so the circle pad starts from
+       nothing at its edge and reaches its rim with the stick's */
+    int ax = 0, ay = 0;
+    {
+        const double r = sqrt((double)pad_x * pad_x + (double)pad_y * pad_y), dead = stick_dead * 32768.0 / 100.0;
+        if (r > dead && r > 0) {
+            double k = (r - dead) / (32768.0 - dead) / r * 32768.0;
+            if (r * k > 32768.0) k = 32768.0 / r;
+            ax = (int)lrint(pad_x * k * CIRCLE_MAX / 32768.0);
+            ay = (int)lrint(pad_y * k * CIRCLE_MAX / 32768.0);
+        }
+    }
     int cx = dx * CIRCLE_MAX, cy = dy * CIRCLE_MAX;
     if (!cx && !cy) { cx = ax; cy = ay; }
     if (mouse_aim) { cx = (int)lrintf(aim_x * CIRCLE_MAX); cy = (int)lrintf(aim_y * CIRCLE_MAX); }
