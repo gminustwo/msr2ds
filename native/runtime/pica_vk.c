@@ -2311,7 +2311,7 @@ static void draw_pkey(PKey *k, VkShaderModule vsm, int gpu) {
     int color_on = (R(0x113) & 15) != 0, depth_on = cur_d && ((R(0x114) & 3) || (R(0x115) & 3));
     memset(k, 0, sizeof *k);
     k->vs = (uint64_t)(uintptr_t)vsm; k->blend = (R(0x100) >> 8) & 1 ? bl : 0; k->blend_on = (uint8_t)((R(0x100) >> 8) & 1);
-    k->cmask = (uint8_t)(color_on ? (om >> 8) & 15 : 0); k->has_depth = (uint8_t)(cur_d != NULL); k->gpu_vs = (uint8_t)gpu;
+    k->cmask = (uint8_t)(color_on ? pica_logic_cmask((om >> 8) & 15, NULL) : 0); k->has_depth = (uint8_t)(cur_d != NULL); k->gpu_vs = (uint8_t)gpu;
     /* the game's usual depth mapping (Z-buffer, scale -1, offset 0) is exactly the rasterizer's depth: no gl_FragDepth write */
     k->nd = (uint8_t)((R(0x06D) & 1) && (R(0x04D) & 0xffffff) == 0xBF0000 && (R(0x04E) & 0x7fffff) == 0);
     if (vk_dbg == DBG_NOFRAGDEPTH) k->nd = 1;

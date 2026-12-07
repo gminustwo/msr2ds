@@ -1832,7 +1832,7 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         d.sfac[0] = bfac(bl >> 16 & 15); d.dfac[0] = bfac(bl >> 20 & 15); d.eq[0] = beq(bl & 7);
         d.sfac[1] = bfac(bl >> 24 & 15); d.dfac[1] = bfac(bl >> 28 & 15); d.eq[1] = beq(bl >> 8 & 7);
         d.bc[0] = (kc & 255) / 255.f; d.bc[1] = (kc >> 8 & 255) / 255.f; d.bc[2] = (kc >> 16 & 255) / 255.f; d.bc[3] = (kc >> 24) / 255.f;
-        d.cmask = (uint8_t)(color_on ? (om >> 8) & 15 : 0);
+        d.cmask = (uint8_t)(color_on ? pica_logic_cmask((om >> 8) & 15, NULL) : 0);
         /* PICA writes depth with the test off (the game's depth-clearing quads); OpenGL only with it on: ALWAYS then */
         d.dt = (uint8_t)(depth_on && (om & 1)); d.dw = (uint8_t)(depth_on && ((om >> 12) & 1)); d.dfn = compare[om >> 4 & 7];
         if (d.dw && !d.dt) { d.dt = 1; d.dfn = GL_ALWAYS; }

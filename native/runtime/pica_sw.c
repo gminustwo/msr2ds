@@ -838,7 +838,7 @@ static void raster(const SV *v0, const SV *v1, const SV *v2, int band, int nband
     }
     if (minx < sx0) minx = sx0; if (miny < sy0) miny = sy0; if (maxx > sx1) maxx = sx1; if (maxy > sy1) maxy = sy1;
     uint32_t tex_en = R(0x080), om = R(0x107), at = R(0x104), bl = R(0x101);
-    int depth_test = om & 1, depth_func = (int)(om >> 4 & 7), depth_write = (om >> 12) & 1, cmask = (int)(om >> 8 & 15);
+    int lclear, depth_test = om & 1, depth_func = (int)(om >> 4 & 7), depth_write = (om >> 12) & 1, cmask = (int)pica_logic_cmask(om >> 8 & 15, &lclear);
     int depth_on = R(0x114) & 3 || R(0x115) & 3, color_on = (R(0x113) & 15) != 0;
     int blend = (R(0x100) >> 8) & 1;
     /* stencil (0x105/0x106) only with a D24S8 buffer; the test then runs after the alpha test, like the hardware's order */
@@ -893,6 +893,7 @@ static void raster(const SV *v0, const SV *v1, const SV *v2, int band, int nband
                 o.a = clampf(blend_eq(eqa, c.a, d.a, blend_factor(sa, c, d, kblend, 3), blend_factor(da, c, d, kblend, 3)));
                 c = o;
             }
+            if (lclear) c = (C4){ 0, 0, 0, 0 };   /* the logic op Clear (pica_logic_cmask) */
             write_color((uint32_t)x, (uint32_t)y, c, (uint32_t)cmask); n_written++;
         }
         if (depth_on && depth_write) write_depth((uint32_t)x, (uint32_t)y, z);
