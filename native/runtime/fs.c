@@ -106,7 +106,11 @@ static uint32_t open_file(Archive *a, uint32_t ptype, uint32_t psize, uint32_t p
         size_t pl = strlen(p);
         ff->save = a->id == 4;
         ff->f = fopen(p, write ? "r+b" : "rb");
-        if (!ff->f && create && (ff->f = fopen(p, "w+b")) && ff->save) recomp_saves_saved();   /* a save file made */
+        if (!ff->f && create) {   /* (a save file made: marked for save sync, as each change below) */
+            if (ff->save) recomp_saves_write_begin();
+            ff->f = fopen(p, "w+b");
+            if (ff->save) recomp_saves_write_end();
+        }
         snprintf(ff->path, sizeof ff->path, "%s", p); ff->write = write != 0;
         k_trace("fs: OpenFile %s flags=%x -> %s", p, flags, ff->f ? "ok" : "not found");
         if (!ff->f) { free(ff); return RES_NOT_FOUND; }
@@ -140,8 +144,10 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
     case 0x804: {                                                                                  /* DeleteFile */
         Archive *a = arch(cmd[2]); char p[1600]; if (a) host_path(a, cmd[4], cmd[5], cmd[7], p, sizeof p);
+        const int save = a && a->id == 4;
+        if (save) recomp_saves_write_begin();
         const int ok = a && !remove(p);
-        if (ok && a->id == 4) recomp_saves_saved();
+        if (save) recomp_saves_write_end();
         cmd[0] = HDR(0x804, 1, 0); cmd[1] = ok ? RES_OK : RES_NOT_FOUND; return;
     }
     case 0x806: case 0x809: {                                                                      /* DeleteDirectory / CreateDirectory */
@@ -155,9 +161,9 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
             host_path(a, cmd[4], cmd[5], cmd[10], p, sizeof p);
             FILE *f = fopen(p, "rb");
             if (f) { fclose(f); r = RES_EXISTS; }
-            else if ((f = fopen(p, "wb"))) {
+            else {
                 if (a->id == 4) recomp_saves_write_begin();
-                uint64_t sz = cmd[7] | ((uint64_t)cmd[8] << 32); if (sz) { fseek(f, (long)sz - 1, SEEK_SET); fputc(0, f); } fclose(f); r = RES_OK;
+                if ((f = fopen(p, "wb"))) { uint64_t sz = cmd[7] | ((uint64_t)cmd[8] << 32); if (sz) { fseek(f, (long)sz - 1, SEEK_SET); fputc(0, f); } fclose(f); r = RES_OK; }
                 if (a->id == 4) recomp_saves_write_end();
             }
             k_trace("fs: CreateFile %s -> %x", p, r);
