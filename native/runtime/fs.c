@@ -2,12 +2,15 @@
  *   0x3 SelfNCCH  -> the RomFS level-3 image read straight out of the dump (g_dump at g_romfs_offset, main.c; a
  *                   compressed dump through its frames, dump.c; the SDK walks its tables itself)
  *   0x4 SaveData, 0x6/0x7 ExtSaveData, 0x9 SDMC -> host folders under $PWR_SAVE_DIR (default ./save)
- * File and directory handles are sessions answering the File/Directory command sets. */
+ * File and directory handles are sessions answering the File/Directory command sets. The SaveData archive's changes
+ * (writes, sizes, files made or deleted) are marked for save sync (msr/save_sync.cpp), which sends the save once they
+ * stop. */
 #define _GNU_SOURCE
 #include "kernel.h"
 #include "runtime.h"
 #include "dump.h"
 #include "msr/msr.h"
+#include "recomp_saves/recomp_saves_c.h"
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,8 +39,9 @@ typedef struct { uint32_t id; char root[1024]; } Archive;   /* root empty = Self
 #define MAX_ARCH 32
 static Archive archives[MAX_ARCH];
 
-typedef struct { FILE *f; int romfs, write; char path[1600]; int ropen; } FsFile;   /* path, write: to open it again
-    (save states); the RomFS has no FILE: it reads through the game file's handle (g_dump, dump.c), ropen while open */
+typedef struct { FILE *f; int romfs, write; char path[1600]; int ropen; int save; } FsFile;   /* path, write: to open it
+    again (save states); the RomFS has no FILE: it reads through the game file's handle (g_dump, dump.c), ropen while
+    open; save: a SaveData file (its changes marked for save sync) */
 typedef struct { DIR *d; char path[1200]; } FsDir;
 
 static const char *save_root(void) { const char *s = getenv("PWR_SAVE_DIR"); return s ? s : "save"; }
@@ -100,8 +104,13 @@ static uint32_t open_file(Archive *a, uint32_t ptype, uint32_t psize, uint32_t p
         snprintf(p, sizeof p, "%s%s", a->root, rel);
         int create = flags & 4, write = flags & 2;
         size_t pl = strlen(p);
+        ff->save = a->id == 4;
         ff->f = fopen(p, write ? "r+b" : "rb");
-        if (!ff->f && create) ff->f = fopen(p, "w+b");
+        if (!ff->f && create) {   /* (a save file made: marked for save sync, as each change below) */
+            if (ff->save) recomp_saves_write_begin();
+            ff->f = fopen(p, "w+b");
+            if (ff->save) recomp_saves_write_end();
+        }
         snprintf(ff->path, sizeof ff->path, "%s", p); ff->write = write != 0;
         k_trace("fs: OpenFile %s flags=%x -> %s", p, flags, ff->f ? "ok" : "not found");
         if (!ff->f) { free(ff); return RES_NOT_FOUND; }
@@ -135,7 +144,11 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
     case 0x804: {                                                                                  /* DeleteFile */
         Archive *a = arch(cmd[2]); char p[1600]; if (a) host_path(a, cmd[4], cmd[5], cmd[7], p, sizeof p);
-        cmd[0] = HDR(0x804, 1, 0); cmd[1] = a && !remove(p) ? RES_OK : RES_NOT_FOUND; return;
+        const int save = a && a->id == 4;
+        if (save) recomp_saves_write_begin();
+        const int ok = a && !remove(p);
+        if (save) recomp_saves_write_end();
+        cmd[0] = HDR(0x804, 1, 0); cmd[1] = ok ? RES_OK : RES_NOT_FOUND; return;
     }
     case 0x806: case 0x809: {                                                                      /* DeleteDirectory / CreateDirectory */
         Archive *a = arch(cmd[2]); char p[1600]; if (a) host_path(a, cmd[4], cmd[5], id == 0x806 ? cmd[7] : cmd[8], p, sizeof p);
@@ -148,7 +161,11 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
             host_path(a, cmd[4], cmd[5], cmd[10], p, sizeof p);
             FILE *f = fopen(p, "rb");
             if (f) { fclose(f); r = RES_EXISTS; }
-            else if ((f = fopen(p, "wb"))) { uint64_t sz = cmd[7] | ((uint64_t)cmd[8] << 32); if (sz) { fseek(f, (long)sz - 1, SEEK_SET); fputc(0, f); } fclose(f); r = RES_OK; }
+            else {
+                if (a->id == 4) recomp_saves_write_begin();
+                if ((f = fopen(p, "wb"))) { uint64_t sz = cmd[7] | ((uint64_t)cmd[8] << 32); if (sz) { fseek(f, (long)sz - 1, SEEK_SET); fputc(0, f); } fclose(f); r = RES_OK; }
+                if (a->id == 4) recomp_saves_write_end();
+            }
             k_trace("fs: CreateFile %s -> %x", p, r);
         }
         cmd[0] = HDR(0x808, 1, 0); cmd[1] = r; return;
@@ -232,7 +249,9 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
     case 0x803: {   /* Write(offset u64, size, flush, buffer) -> bytes written */
         uint64_t off = cmd[1] | ((uint64_t)cmd[2] << 32); uint32_t size = cmd[3], buf = cmd[6];
         size_t n = 0;
+        if (ff->save) recomp_saves_write_begin();   /* (save sync reads the save only between the game's writes) */
         if (!ff->romfs) { fseeko(ff->f, (off_t)off, SEEK_SET); rt_mem_commit(buf, size); n = fwrite(g_mem + buf, 1, size, ff->f); fflush(ff->f); }
+        if (ff->save) recomp_saves_write_end();
         cmd[0] = HDR(0x803, 2, 2); cmd[1] = ff->romfs ? RES_UNSUPPORTED : RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xA; cmd[4] = buf; return;
     }
     case 0x804: {   /* GetSize */
@@ -242,7 +261,9 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
     case 0x805: {   /* SetSize */
         uint64_t sz = cmd[1] | ((uint64_t)cmd[2] << 32);
+        if (ff->save) recomp_saves_write_begin();
         if (!ff->romfs) { fflush(ff->f); if (ftruncate(fileno(ff->f), (off_t)sz)) {} }
+        if (ff->save) recomp_saves_write_end();
         cmd[0] = HDR(0x805, 1, 0); cmd[1] = RES_OK; return;
     }
     case 0x808: if (ff->f) fclose(ff->f); ff->f = NULL; ff->ropen = 0; cmd[0] = HDR(0x808, 1, 0); cmd[1] = RES_OK; return;   /* Close */
