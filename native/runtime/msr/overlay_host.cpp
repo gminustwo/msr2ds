@@ -64,7 +64,7 @@ extern unsigned g_gsp_top_swaps;
 
 namespace {
 
-constexpr int Controls = 18;   // input.c's C_COUNT: A ... D-pad right, Circle Pad up ... right
+constexpr int Controls = C_COUNT;   // input.c's: A ... D-pad right, Circle Pad up ... right, Turbo A ... R
 constexpr int Home = 99, CirclePad = 100, CStick = 101;
 
 MSR::Overlay& O() {
@@ -117,6 +117,7 @@ void RefreshControls() {
     s.trigger_option = true;
     s.trigger_press = input_trigger_press();
     s.stick_deadzone = input_stick_deadzone();
+    s.turbo_rate = input_turbo_rate();
     O().SetControls(s);
 }
 
@@ -131,6 +132,7 @@ void SaveControls() {
     file.SetBool("native_controls", "menu_confirm_right", msr_menu_confirm_right() != 0);
     file.SetNumber("native_controls", "trigger_press", input_trigger_press());
     file.SetNumber("native_controls", "stick_deadzone", input_stick_deadzone());
+    file.SetNumber("native_controls", "turbo_rate", input_turbo_rate());
     file.SetNumber("native_controls", "quick_save_combo", input_combo(COMBO_SAVE));
     file.SetNumber("native_controls", "quick_load_combo", input_combo(COMBO_LOAD));
     file.SetBool("native_controls", "triggers_bound", true);   // the triggers are bindings (2.0.3); LoadControls
@@ -143,6 +145,7 @@ void LoadControls() {
     msr_set_menu_confirm_right(file.Bool("native_controls", "menu_confirm_right", msr_menu_confirm_right() != 0));
     input_set_trigger_press(static_cast<int>(file.Number("native_controls", "trigger_press", input_trigger_press())));
     input_set_stick_deadzone(static_cast<int>(file.Number("native_controls", "stick_deadzone", input_stick_deadzone())));
+    input_set_turbo_rate(static_cast<int>(file.Number("native_controls", "turbo_rate", input_turbo_rate())));
     for (int i = 0; i < COMBO_COUNT; ++i) {   // (none saved: Back + LB and Back + RB)
         const char* key = i == COMBO_SAVE ? "quick_save_combo" : "quick_load_combo";
         if (file.Raw("native_controls", key)) {
@@ -864,6 +867,11 @@ extern "C" void msr_overlay_frame(void) {
             break;
         case Kind::StickDeadzone:
             input_set_stick_deadzone(action.value);
+            SaveControls();
+            RefreshControls();
+            break;
+        case Kind::TurboRate:
+            input_set_turbo_rate(action.value);
             SaveControls();
             RefreshControls();
             break;

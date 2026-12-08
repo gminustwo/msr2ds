@@ -6,9 +6,10 @@ void input_bind(KObject *mem, KObject *pad0);   /* hid:USER GetIPCHandles create
 void input_key(int sdl_keycode, int down);       /* through the bindings below */
 void input_pad_sdl(int sdl_button, int down);   /* a game controller's button (SDL_GameControllerButton), through the bindings */
 /* The bindings (the settings overlay's Controls tab): the 3DS buttons in its order, then the circle pad's four directions
-   (keys or pad buttons; the left stick and the arrows move it too), a key and a pad button each (-1: none) */
+   (keys or pad buttons; the left stick and the arrows move it too), then the turbo buttons (held: their button pressed
+   again and again, input_turbo_rate times a second), a key and a pad button each (-1: none) */
 enum { C_A, C_B, C_X, C_Y, C_L, C_R, C_ZL, C_ZR, C_START, C_SELECT, C_UP, C_DOWN, C_LEFT, C_RIGHT,
-       C_CUP, C_CDOWN, C_CLEFT, C_CRIGHT, C_COUNT };
+       C_CUP, C_CDOWN, C_CLEFT, C_CRIGHT, C_TA, C_TB, C_TX, C_TY, C_TL, C_TR, C_COUNT };
 const char *input_control_label(int c);         /* "A", ..., "D-pad right" */
 const char *input_control_key(int c);           /* its settings.ini name */
 int *input_key_binds(void);                     /* C_COUNT SDL keycodes */
@@ -37,6 +38,10 @@ void input_set_trigger_press(int percent);       /* 10..90 */
 int input_trigger_press(void);                    /* the press point, % */
 void input_set_stick_deadzone(int percent);       /* the left stick's dead zone, 0..30 % of its travel (default 5) */
 int input_stick_deadzone(void);
+void input_set_turbo_rate(int per_second);        /* the turbo buttons' presses a second, 1..30 (default 10) */
+int input_turbo_rate(void);
+void input_set_tick_rate(int hz);                 /* main.c's input_update calls a second (60, or the frame rate above it) */
+int input_turbo_down(unsigned tick, int rate, int hz);   /* a turbo button held tick updates: its button down (1) or up */
 int input_trigger_pulled(int right, int value, int *held);   /* a trigger's axis (0..32767) -> pressed or not, with *held its state */
 void input_pad_button(int pos_button, int down); /* raw joysticks, positional: 0=south 1=east 2=west 3=north 4=L 5=R 6=select 7=start 8..11=dpad up/down/left/right */
 void input_pad_release(void);                   /* the pad went away: its buttons come up */

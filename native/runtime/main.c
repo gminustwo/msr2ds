@@ -1035,6 +1035,7 @@ int main(int argc, char **argv) {
         { extern double g_gsp_frame_period_ms; g_gsp_frame_period_ms = fps <= 30 ? 1000.0 / 30 : 1000.0 / fps; }   /* (gsp.c: frames that missed their VBlank) */
         extern double g_main_part_max[5]; double pt0 = now_s(), pt1, pt2, pt3, pt4;   /* PWR_HITCH: each part's longest */
         stage_set(STAGE_MAIN, "reading input");
+        input_set_tick_rate(fps);   /* (next_tick: 60 a second, the frame rate above it) */
         input_update(); pt1 = now_s();
         stage_set(STAGE_MAIN, "giving the game its VBlank");
         {   /* 30 FPS: the game's VBlank on every other tick (30 Hz) while it keeps up. Its frame limit (33 ms) runs a little

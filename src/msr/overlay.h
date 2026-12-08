@@ -241,6 +241,7 @@ struct ControlsSnapshot {
     bool right_stick_dpad = false;   ///< The right stick is the D-pad, the pad's D-pad the Circle Pad
     bool menu_layout_option = false; ///< msr-native: menus can confirm as the game does (Nintendo menu layout)
     int stick_deadzone = 5;          ///< msr-native: the left stick's dead zone, % of its travel (0..30)
+    int turbo_rate = 10;             ///< msr-native: the turbo buttons' presses a second (1..30)
     bool menu_confirm_right = false; ///< Menus choose with the game's A as bound (else A / Cross, the bottom button)
     bool trigger_option = false;     ///< msr-native: the triggers are buttons with a press point (#35)
     int trigger_press = 50;          ///< How far a trigger is pulled to press it, % of its travel (10..90)
@@ -374,6 +375,7 @@ struct OverlayAction {
         GamepadLayout,    ///< Map every control to the connected gamepad, by position
         KeyboardLayout,   ///< Restore the default keyboard bindings
         StickDeadzone,    ///< msr-native: the left stick's dead zone (`value` %)
+        TurboRate,        ///< msr-native: the turbo buttons' presses a second (`value`)
         RightStickDpad,   ///< msr-native: the Aeion abilities on the right stick (`value` 0 or 1)
         MenuConfirmRight, ///< msr-native: the Nintendo menu layout (`value` 0 or 1)
         TriggerPress,     ///< msr-native: the triggers' press point (`value` %)
