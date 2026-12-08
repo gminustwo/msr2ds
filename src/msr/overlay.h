@@ -313,6 +313,14 @@ struct LauncherSnapshot {
     std::string saves_detail; ///< Confirm: how many files, when last saved, other save folders there
     std::string saves_note;   ///< Searching: where; Done: where the previous saves went; Failed: why
     std::string saves_folder; ///< Where the game keeps its saves
+    /// msr-native: save sync with the player's own save server (native/runtime/msr/save_sync.cpp), the launcher's and
+    /// the game's "Save sync" row; Off (no row) unless the user folder has save_server.json. recomp_saves_c.h's order.
+    enum class Sync { Off, Checking, Synced, Uploading, Downloading, Conflict, Offline, Failed };
+    Sync sync = Sync::Off;
+    bool sync_booted = false;     ///< The game has its save: the server's can only come at the next start
+    std::string sync_text;        ///< What it did last, or is doing
+    std::string sync_local_when;  ///< Conflict: this device's save, last changed
+    std::string sync_server;      ///< Conflict: the server's newest ("from steamdeck, 2026-12-07 20:30, Area 4")
     /// msr-native's Android app on an Adreno GPU: the game's Vulkan driver, the system's or one the
     /// player installed (a driver package as emulators take them: Mesa's Turnip and the like)
     bool gpu_driver_option = false;
@@ -411,6 +419,9 @@ struct OverlayAction {
         LauncherPlaceConfirm,     ///< msr-native (Android): the move confirmed
         LauncherPlaceCancel,      ///< msr-native (Android): the move not wanted
         QuitToLauncher,           ///< msr-native: end the game and open the launcher (a game started without it)
+        LauncherSyncKeep,         ///< msr-native: save sync's conflict: this device's save goes to the server
+        LauncherSyncUseServer,    ///< msr-native: save sync's conflict: the server's save in place of this device's
+        LauncherSyncRetry,        ///< msr-native: save sync: ask the server again (it was away, or something failed)
     };
     Kind kind;
     EmulatorSettings emulator{};
@@ -485,6 +496,8 @@ private:
     /// The launcher's REPORT tab: a bug report, sent to GitHub with a play session's log.
     void DrawReport(const LauncherSnapshot& launcher, float label_width,
                     const std::function<void()>& default_focus);
+    /// msr-native: the Save sync row (the launcher's Game tab and the game's), only while save sync is on.
+    void DrawSaveSync(const LauncherSnapshot& launcher, float label_width);
     void DrawControls(float scale, float label_width, const std::function<void()>& default_focus);
     void DrawGameMods(const std::function<void()>& default_focus);
     void DrawTexturePacks(float label_width, const std::function<void()>& default_focus);
@@ -540,6 +553,7 @@ private:
     double fps_started = 0.0;
     std::array<char, 1024> game_input{}; ///< The launcher's game file field
     std::string game_input_from;         ///< The path it was last filled from
+    int sync_confirm = 0;                ///< Save sync's conflict: the answer being asked again (1 keep, 2 the server's)
     // The REPORT tab's fields, kept while the launcher (or the game) is open
     std::string report_log;               ///< The chosen log's file name ("": the newest)
     bool report_logs_pending = false;     ///< The tab opened before the logs were read: focus the list when they come

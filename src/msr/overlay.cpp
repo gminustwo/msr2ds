@@ -1623,8 +1623,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                      "Randovania on this one. From the game's next start.");
             }
 #endif
-            if (!l.active) {   // (the launcher's is under Play)
+            if (!l.active) {   // (the launcher's is under Play, and its Save sync under Saves)
                 original_row();
+                DrawSaveSync(l, label_width);
             }
             ImGui::Spacing();
             const ImVec2 button{-FLT_MIN, 0.f};
@@ -2490,10 +2491,75 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     ImGui::Spacing();
+    DrawSaveSync(l, label_width);
 
     Note((l.version + ": the game's code runs as native code built from your own dump, on a small "
           "3DS runtime of its own. Nothing of the game comes with this program.").c_str());
     ImGui::Separator();
+}
+
+// msr-native's save sync with the player's own save server (native/runtime/msr/save_sync.cpp), shown only while it is
+// on: what it did last and, when this device and another both changed the save, its two answers, each asked again
+// before it is done. The question's buttons take the IDs of the two they replace, the yes the one chosen, so a pad's
+// focus stays on it: chosen twice, it is done.
+void Overlay::DrawSaveSync(const LauncherSnapshot& l, float label_width) {
+    using Sync = LauncherSnapshot::Sync;
+    if (l.sync != Sync::Conflict) sync_confirm = 0;
+    if (l.sync == Sync::Off) return;
+    const auto& style = ImGui::GetStyle();
+    const ImVec4 good{.53f, .89f, .6f, 1.f}, bad{1.f, .55f, .45f, 1.f}, accent{.43f, .8f, .98f, 1.f};
+    Label("Save sync", label_width);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.f);
+    if (l.sync == Sync::Synced) {
+        ImGui::TextColored(good, "%s", l.sync_text.c_str());
+    } else if (l.sync == Sync::Conflict || l.sync == Sync::Failed) {
+        ImGui::TextColored(bad, "%s", l.sync_text.c_str());
+    } else if (l.sync == Sync::Offline) {
+        ImGui::TextColored(accent, "%s", l.sync_text.c_str());
+    } else {
+        Note(l.sync_text.c_str());
+    }
+    const float half = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x) / 2.f;
+    if (l.sync == Sync::Conflict) {
+        Note(("This device's save: changed " + (l.sync_local_when.empty() ? std::string("since the last sync")
+                                                                          : l.sync_local_when) +
+              ". The server's: " + l.sync_server + ".")
+                 .c_str());
+        if (sync_confirm == 0) {
+            if (ImGui::Button("Keep this device's save###sync_a", {-FLT_MIN, 0.f})) {
+                sync_confirm = 1;
+            }
+            if (ImGui::Button("Use the server's save###sync_b", {-FLT_MIN, 0.f})) {
+                sync_confirm = 2;
+            }
+        } else {
+            ImGui::TextColored(accent, "%s",
+                               sync_confirm == 1 ? "Keep this device's save? It goes to the server as the newest; the "
+                                                   "other stays in the server's history."
+                               : l.sync_booted   ? "Use the server's save? It replaces this device's at the game's next "
+                                                   "start."
+                                                 : "Use the server's save? This device's is replaced (a copy is kept "
+                                                   "in user/save-sync/backups).");
+            // (the answer takes the ID of the button chosen, so pressing it again says yes)
+            const bool keep = sync_confirm == 1;
+            if (ImGui::Button(keep ? "Keep it###sync_a" : "Use it###sync_b", {half, 0.f})) {
+                Act(keep ? OverlayAction::Kind::LauncherSyncKeep : OverlayAction::Kind::LauncherSyncUseServer);
+                sync_confirm = 0;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(keep ? "Cancel###sync_b" : "Cancel###sync_a", {half, 0.f})) {
+                sync_confirm = 0;
+            }
+        }
+    } else if (l.sync == Sync::Offline || l.sync == Sync::Failed) {
+        if (ImGui::Button("Try again###sync_a", {-FLT_MIN, 0.f})) {
+            Act(OverlayAction::Kind::LauncherSyncRetry);
+        }
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::Spacing();
 }
 
 // The REPORT tab (msr-native's launcher, launcher.cpp's bug reports section): the repository's bug report form, asked
