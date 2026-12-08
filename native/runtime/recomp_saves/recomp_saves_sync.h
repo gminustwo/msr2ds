@@ -19,7 +19,7 @@
 //   finish()            at a clean quit: uploads a save that changed, waiting a few seconds at most.
 //   pause()/resume()    a launcher that starts the game as another process: around that process
 //                       (pause() sets RECOMP_SAVES_CHECKED=1 for it, so its start() skips the
-//                       check the launcher just made, unless the player left a conflict open).
+//                       check the launcher just made, if that check finished in sync).
 //   status()            for the port's menu, which shows a "Save sync" line only when it is on;
 //   keepLocal()         on a conflict, the player's two answers: "Keep this device's save" goes
 //   useServer()         up to the server; "Use the server's save" replaces the local one before

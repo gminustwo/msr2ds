@@ -46,13 +46,16 @@ struct Json {
     double d = 0;
     std::string s;
     std::vector<Json> items;
-    std::vector<std::pair<std::string, Json>> members;
+    // an object's members: keys[i] names values[i] (a vector of pairs would need Json complete here,
+    // which C++20 with libstdc++ refuses)
+    std::vector<std::string> keys;
+    std::vector<Json> values;
 
     bool is_object() const { return type == Object; }
     const Json* get(const char* key) const {
         if (type != Object) return nullptr;
-        for (const auto& m : members)
-            if (m.first == key) return &m.second;
+        for (size_t i = 0; i < keys.size(); i++)
+            if (keys[i] == key) return &values[i];
         return nullptr;
     }
     bool contains(const char* key) const { return get(key) != nullptr; }
@@ -161,11 +164,13 @@ struct JsonParser {
             } else {
                 for (;;) {
                     ws();
-                    std::pair<std::string, Json> m;
-                    if (!string(m.first)) break;
+                    std::string key;
+                    Json member;
+                    if (!string(key)) break;
                     ws();
-                    if (p >= t.size() || t[p++] != ':' || !value(m.second)) break;
-                    v.members.push_back(std::move(m));
+                    if (p >= t.size() || t[p++] != ':' || !value(member)) break;
+                    v.keys.push_back(std::move(key));
+                    v.values.push_back(std::move(member));
                     ws();
                     if (p < t.size() && t[p] == ',') {
                         p++;

@@ -840,8 +840,9 @@ void pause() {
     s_paused = true;
     s_cv.wait_for(lk, seconds(10), [] { return !s_busy; });  // (an upload or download in flight finishes)
     s_status.booted = true;
-    // the game's process skips its own check, unless there is a conflict for it to show
-    setEnv(kCheckedEnv, s_status.phase == Phase::Conflict ? nullptr : "1");
+    // the game's process skips its own check only when this one finished in sync (not while it
+    // was still asking, the server was away, it failed, or a conflict is open for it to show)
+    setEnv(kCheckedEnv, s_checkDone && s_status.phase == Phase::Synced ? "1" : nullptr);
 }
 
 void resume() {
