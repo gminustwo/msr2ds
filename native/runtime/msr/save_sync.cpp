@@ -20,6 +20,9 @@
 #ifndef MSR_NATIVE_VERSION
 #define MSR_NATIVE_VERSION "dev"
 #endif
+#ifndef _WIN32
+extern char** environ;   // (the process's environment; Windows: _environ)
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -43,7 +46,6 @@ bool TestRun(int input_none) {
 #ifdef _WIN32
     char** env = _environ;
 #else
-    extern char** environ;
     char** env = environ;
 #endif
     for (; env && *env; ++env) {
