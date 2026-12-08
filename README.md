@@ -295,6 +295,9 @@ keys.
 - **Stick dead zone** (Controls tab): how far the left stick moves before Samus does,
   measured round its middle (5% by default). The mouse pointer hides after 10 seconds
   without moving, and comes back when it moves.
+- **Turbo A, B, X, Y, L and R** (Controls tab, at the end): a key or button bound to one
+  presses that button again and again while held, *Turbo presses per second* times a
+  second (10 by default, up to 30); the button's own binding still works as before.
 - **Copy and Delete on the file select:** open a file, and Down goes through its
   choices on to Copy, then round to Continue again (Up the other way, holding
   either keeps going). Right from Copy is Delete, Left goes back; the one chosen

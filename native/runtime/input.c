@@ -25,6 +25,8 @@ static uint32_t keys, prev_buttons;          /* digital buttons from keys */
 static int stick_l, stick_r, stick_u, stick_d;   /* the circle pad from keys: bit 0 its bound keys, bit 1 the arrows */
 static int touch_down, touch_x, touch_y;
 static uint32_t pad_keys;                    /* digital buttons from a gamepad: what its held buttons pressed (pad_recount) */
+static uint32_t turbo_keys, pad_turbo;       /* the buttons the held turbo keys and pad buttons repeat */
+static uint32_t turbo_bits;                  /* those of them down at the last input_update (input_buttons) */
 static int pad_cl, pad_cr, pad_cu, pad_cd;   /* the circle pad from pad buttons bound to it */
 static unsigned char pad_held[SDL_CONTROLLER_BUTTON_MAX];   /* each held pad button's control + 1 as at its press (0: none) */
 static unsigned char trigger_held[2];                        /* the same for the triggers as buttons (PAD_TRIGGER_LEFT, _RIGHT) */
@@ -49,19 +51,24 @@ void input_bind(KObject *mem, KObject *pad0) { pthread_mutex_lock(&I); shmem = m
  * button on the bottom screen touches; in play the left button elsewhere shoots, the right one aims and the wheel
  * changes beams (video.c). ZL and ZR are the triggers' taps (Morph Ball, next beam: msr_trigger); Select opens the
  * settings (the game takes Select as Start), unless video.c's select_layout says otherwise. The right stick can be
- * the D-pad, the pad's D-pad then the circle pad (rstick_dpad, below). */
+ * the D-pad, the pad's D-pad then the circle pad (rstick_dpad, below). Turbo A ... R come last, none bound: held, their
+ * button is pressed and let go turbo_rate times a second (input_update). */
 static const char *const ctrl_label[C_COUNT] = { "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Start", "Select (settings)",
                                                  "D-pad up", "D-pad down", "D-pad left", "D-pad right",
-                                                 "Circle Pad up", "Circle Pad down", "Circle Pad left", "Circle Pad right" };
+                                                 "Circle Pad up", "Circle Pad down", "Circle Pad left", "Circle Pad right",
+                                                 "Turbo A", "Turbo B", "Turbo X", "Turbo Y", "Turbo L", "Turbo R" };
 static const char *const ctrl_key[C_COUNT] = { "a", "b", "x", "y", "l", "r", "zl", "zr", "start", "select", "up", "down", "left", "right",
-                                               "circle_up", "circle_down", "circle_left", "circle_right" };
-static const uint32_t ctrl_bit[C_COUNT] = { B_A, B_B, B_X, B_Y, B_L, B_R, 0, 0, B_START, B_SELECT, B_UP, B_DOWN, B_LEFT, B_RIGHT, 0, 0, 0, 0 };
+                                               "circle_up", "circle_down", "circle_left", "circle_right",
+                                               "turbo_a", "turbo_b", "turbo_x", "turbo_y", "turbo_l", "turbo_r" };
+static const uint32_t ctrl_bit[C_COUNT] = { B_A, B_B, B_X, B_Y, B_L, B_R, 0, 0, B_START, B_SELECT, B_UP, B_DOWN, B_LEFT, B_RIGHT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static const uint32_t ctrl_turbo[C_COUNT] = { [C_TA] = B_A, [C_TB] = B_B, [C_TX] = B_X, [C_TY] = B_Y, [C_TL] = B_L, [C_TR] = B_R };
 #define KEY_DEFAULTS { SDLK_f, SDLK_SPACE, SDLK_r, SDLK_v, SDLK_q, SDLK_e, SDLK_LSHIFT, SDLK_c, SDLK_TAB, SDLK_BACKSPACE, \
-                       SDLK_1, SDLK_4, SDLK_2, SDLK_3, SDLK_w, SDLK_s, SDLK_a, SDLK_d }
+                       SDLK_1, SDLK_4, SDLK_2, SDLK_3, SDLK_w, SDLK_s, SDLK_a, SDLK_d, -1, -1, -1, -1, -1, -1 }
 #define PAD_DEFAULTS { SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_X, \
                        SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_TRIGGER_LEFT, PAD_TRIGGER_RIGHT, \
                        SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_DPAD_UP, \
-                       SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, -1, -1, -1, -1 }
+                       SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, -1, -1, -1, -1, \
+                       -1, -1, -1, -1, -1, -1 }
 static const int key_default[C_COUNT] = KEY_DEFAULTS, pad_default[C_COUNT] = PAD_DEFAULTS;
 static int key_bind[C_COUNT] = KEY_DEFAULTS, pad_bind[C_COUNT] = PAD_DEFAULTS;
 const char *input_control_label(int c) { return c >= 0 && c < C_COUNT ? ctrl_label[c] : ""; }
@@ -145,6 +152,15 @@ void input_set_stick_deadzone(int percent) { stick_dead = percent < 0 ? 0 : perc
 int input_stick_deadzone(void) { return stick_dead; }
 void input_set_trigger_press(int percent) { trigger_press = percent < 10 ? 10 : percent > 90 ? 90 : percent; }
 int input_trigger_press(void) { return trigger_press; }
+static int turbo_rate = 10, turbo_hz = 60;
+void input_set_turbo_rate(int n) { turbo_rate = n < 1 ? 1 : n > 30 ? 30 : n; }
+int input_turbo_rate(void) { return turbo_rate; }
+void input_set_tick_rate(int hz) { turbo_hz = hz < 60 ? 60 : hz; }
+/* down in the first half of each of the rate's periods over a second of ticks (at 60 and rate 30: one down, one up),
+   from the press */
+int input_turbo_down(unsigned tick, int rate, int hz) {
+    return (int)(tick % (unsigned)hz * (unsigned)rate * 2 / (unsigned)hz) % 2 == 0;
+}
 int input_trigger_pulled(int right, int value, int *held) {
     (void)right;
     const int press = trigger_press * 32767 / 100, release = press * 6 / 10;
@@ -159,7 +175,7 @@ void input_binding_text(int c, char *buf, size_t n) {
     const int own = pad_bind[c] >= 0 && dpad_circle(pad_bind[c]) < 0;   /* a pad button that is still its own */
     if (rstick_dpad && c >= C_UP && c <= C_RIGHT)   /* the option: the right stick (and a button bound here that is not the D-pad) */
         snprintf(pad, sizeof pad, "Gamepad %s%sright stick %s", own ? pad_name(pad_bind[c]) : "", own ? " / " : "", dir[c - C_UP]);
-    else if (rstick_dpad && c >= C_CUP)   /* the option: the D-pad (and the left stick, as always) */
+    else if (rstick_dpad && c >= C_CUP && c <= C_CRIGHT)   /* the option: the D-pad (and the left stick, as always) */
         snprintf(pad, sizeof pad, "Gamepad %s%sD-pad %s", own ? pad_name(pad_bind[c]) : "", own ? " / " : "", dir[c - C_CUP]);
     else if (pad_bind[c] >= 0) snprintf(pad, sizeof pad, "Gamepad %s", pad_name(pad_bind[c]));
     snprintf(buf, n, "%s%s%s", key, key[0] && pad[0] ? ", " : "", pad[0] || key[0] ? pad : "Not set");
@@ -221,18 +237,21 @@ void input_key(int sym, int down) {
     switch (c) {
     case C_CLEFT: set_bit(&stick_l, bit, down); break;  case C_CRIGHT: set_bit(&stick_r, bit, down); break;
     case C_CUP: set_bit(&stick_u, bit, down); break;    case C_CDOWN: set_bit(&stick_d, bit, down); break;
-    default: if (ctrl_bit[c]) keys = down ? keys | ctrl_bit[c] : keys & ~ctrl_bit[c]; break;
+    default:
+        if (ctrl_bit[c]) keys = down ? keys | ctrl_bit[c] : keys & ~ctrl_bit[c];
+        if (ctrl_turbo[c]) turbo_keys = down ? turbo_keys | ctrl_turbo[c] : turbo_keys & ~ctrl_turbo[c];
+        break;
     }
     pthread_mutex_unlock(&I);
 }
 /* under I: the pad's buttons and its circle pad from what each held button pressed */
 static void pad_recount(void) {
-    pad_keys = 0; pad_cu = pad_cd = pad_cl = pad_cr = 0;
+    pad_keys = pad_turbo = 0; pad_cu = pad_cd = pad_cl = pad_cr = 0;
     for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX + 12 + 2; b++) {
         const int c = (b < SDL_CONTROLLER_BUTTON_MAX ? pad_held[b] : b < SDL_CONTROLLER_BUTTON_MAX + 12 ? raw_held[b - SDL_CONTROLLER_BUTTON_MAX]
                        : trigger_held[b - SDL_CONTROLLER_BUTTON_MAX - 12]) - 1;
         if (c == C_CUP) pad_cu = 1; else if (c == C_CDOWN) pad_cd = 1; else if (c == C_CLEFT) pad_cl = 1; else if (c == C_CRIGHT) pad_cr = 1;
-        else if (c >= 0) pad_keys |= ctrl_bit[c];
+        else if (c >= 0) { pad_keys |= ctrl_bit[c]; pad_turbo |= ctrl_turbo[c]; }
     }
 }
 /* a gamepad button through the bindings (controllers with an SDL mapping), the menus' layout in menus */
@@ -284,7 +303,7 @@ void input_touch(int down, int x, int y) {
 }
 
 void input_release_all(void) {
-    pthread_mutex_lock(&I); keys = pad_keys = 0; stick_l = stick_r = stick_u = stick_d = 0; pad_cl = pad_cr = pad_cu = pad_cd = 0;
+    pthread_mutex_lock(&I); keys = pad_keys = turbo_keys = pad_turbo = turbo_bits = 0; stick_l = stick_r = stick_u = stick_d = 0; pad_cl = pad_cr = pad_cu = pad_cd = 0;
     memset(pad_held, 0, sizeof pad_held); memset(raw_held, 0, sizeof raw_held); memset(trigger_held, 0, sizeof trigger_held); rstick_bits = 0;
     pad_x = pad_y = 0; touch_down = 0;
     mouse_fire = mouse_aim = 0; pthread_mutex_unlock(&I);
@@ -295,7 +314,7 @@ int input_stick_active(void) {
     return a;
 }
 static uint32_t mouse_buttons(void) { return (mouse_fire ? B_Y : 0) | (mouse_aim ? B_L : 0); }
-uint32_t input_buttons(void) { pthread_mutex_lock(&I); uint32_t b = keys | pad_keys | rstick_bits | mouse_buttons(); pthread_mutex_unlock(&I); return b; }
+uint32_t input_buttons(void) { pthread_mutex_lock(&I); uint32_t b = keys | pad_keys | rstick_bits | turbo_bits | mouse_buttons(); pthread_mutex_unlock(&I); return b; }
 
 /* PWR_TEST_TOUCH=<s>:<x>:<y>,...: a test finger on the touch screen (its pixels) from that run time on, going in a
    straight line to the next point, and <s>:- lifting it, e.g. "22:75:228,22.5:140:120,22.8:-" (tests of the touch
@@ -348,6 +367,11 @@ void input_update(void) {
     if (!cx && !cy) { cx = ax; cy = ay; }
     if (mouse_aim) { cx = (int)lrintf(aim_x * CIRCLE_MAX); cy = (int)lrintf(aim_y * CIRCLE_MAX); }
     uint32_t btn = keys | pad_keys | rstick_bits | mouse_buttons();
+    static unsigned turbo_n;   /* VBlanks since a turbo button was first held: each hold starts with a press */
+    turbo_bits = 0;
+    if (turbo_keys | pad_turbo) { if (input_turbo_down(turbo_n++, turbo_rate, turbo_hz)) turbo_bits = turbo_keys | pad_turbo; }
+    else turbo_n = 0;
+    btn |= turbo_bits;
     /* A Teleport Station's area map (#69; 2026-11-22, the user: "the mouse does work but the wasd keys do not work on
        that"): the game chooses the station with the D-pad's Left and Right only, its circle pad moving the map, while
        the world map before it takes either. There the circle pad's digital Left and Right (WASD, the arrows, a pad's

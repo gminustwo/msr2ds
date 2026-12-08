@@ -1094,6 +1094,18 @@ void Overlay::DrawControls(float scale, float label_width,
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             Act(OverlayAction::Kind::StickDeadzone, dead);
         }
+        // msr-native: how fast the Turbo rows' buttons repeat, typed or stepped (- and + work with a pad and a finger)
+        int rate = snapshot.turbo_rate;
+        Label("Turbo presses per second", label_width);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputInt("##turborate", &rate, 1, 5)) {
+            rate = std::clamp(rate, 1, 30);   // (30: a VBlank down, one up)
+            {
+                std::scoped_lock lock{mutex};
+                controls.turbo_rate = rate;
+            }
+            Act(OverlayAction::Kind::TurboRate, rate);
+        }
     }
 
     // The reference, at the page's end: msr-native names the keys or buttons of the device in use (ButtonGlyphs::Keys)
