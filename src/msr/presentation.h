@@ -109,6 +109,7 @@ inline std::atomic<float> hdr_paper{0.f};
 /// FXAA on the game's picture, texture packs filtered smoothly, and the picture's brightness, contrast and saturation (1 = as drawn).
 inline std::atomic<bool> fxaa{false};
 inline std::atomic<bool> smooth_packs{false};
+inline std::atomic<bool> sharp_ui{false};   ///< the interface's textures with sharp texels (#106)
 inline std::atomic<float> brightness{1.f};
 inline std::atomic<float> contrast{1.f};
 inline std::atomic<float> saturation{1.f};

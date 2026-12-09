@@ -57,6 +57,7 @@ struct PlayerSettings {
     float hdr_paper = 0.f; ///< HDR: the game's white in nits, 0 = Windows' SDR content brightness
     bool fxaa = false;          ///< FXAA on the game's picture at its internal resolution (#51)
     bool smooth_packs = false;  ///< Texture packs' textures filtered smoothly where the game filters its own sharply (#51)
+    bool sharp_ui = false;      ///< The game's interface textures (menus, HUD, text) magnified with sharp texels (#106)
     float brightness = 1.f;     ///< The picture's brightness, contrast and saturation, 1 = as drawn (#25; 0.5..1.5)
     float contrast = 1.f;
     float saturation = 1.f;
