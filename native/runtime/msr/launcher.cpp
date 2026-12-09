@@ -103,6 +103,7 @@ void msr_overlay_reload(void);
 void msr_mods_init(const char* user, const char* settings, const char* exe);
 void video_keep_crashed_log(const char* log);
 unsigned video_gpu_vendor(void);
+const char* video_gpu_name(void);   // (the Vulkan device's name: the Android first start's resolution, #37)
 const char* log_path(void);   // (log.c: this session's log in the game, "" in the launcher)
 #ifdef __ANDROID__
 int video_game_ended_opening(void);
@@ -850,6 +851,36 @@ void GpuDriverNote(const std::string& note, bool bad) {
     S.dirty = true;
 }
 
+#ifdef __ANDROID__
+// The first start's internal resolution, by the phone's or handheld's GPU (#37): the launcher's default, 4x, held the
+// Retroid Pocket Duo's Adreno 722 to 28-53 FPS of 60 in play and 3-5 FPS in the ship and the planet's arrival, its GPU
+// the whole cost. 4x stays for Qualcomm's Adreno 740 and newer (Snapdragon 8 Gen 2 on: the Galaxy S25+ held 60 there);
+// every other GPU starts at 2x. Only while settings.ini has no resolution: a player's choice is never changed.
+int FirstResolutionFor(const char* gpu) {
+    const char* adreno = gpu ? std::strstr(gpu, "Adreno") : nullptr;
+    if (!adreno) return 2;
+    const char* digits = adreno;
+    while (*digits && (*digits < '0' || *digits > '9')) ++digits;
+    const int model = std::atoi(digits);
+    return model >= 740 ? 4 : 2;
+}
+void FirstResolution(const std::string& settings) {
+    MsrIni::File file(settings);
+    if (file.Number("native", "resolution", -1) >= 0) return;
+    const char* gpu = video_gpu_name();
+    if (!gpu || !*gpu) return;   // (OpenGL: the default as before)
+    const int resolution = FirstResolutionFor(gpu);
+    file.SetNumber("native", "resolution", resolution);
+    if (file.Save()) {
+        std::fprintf(stderr, "launcher: first start on %s: %dx internal resolution (the Display tab changes it)\n", gpu, resolution);
+        msr_overlay_start(0, resolution, file.Bool("native", "vsync", true), static_cast<int>(file.Number("native", "volume", 100)),
+                          static_cast<int>(file.Number("native", "aniso", 1)), file.String("native", "filter", "fsr") != "linear",
+                          file.Bool("native", "power_saving", MSR::PowerSavingDefault()));
+    }
+}
+
+#endif
+
 // When the launcher starts: the setting, what is installed, and what became of the game's last start with a driver
 void ReadGpuDriver() {
     ScanGpuDrivers();
@@ -1464,7 +1495,8 @@ void OpenFolder(const fs::path& dir) {
 #ifdef _WIN32
     ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #elif defined(__ANDROID__)
-    (void)dir;   // the overlay shows the folder instead
+    (void)dir;   // the user folder, in the system's Files app (UserFolderProvider, #109); else the overlay says where it is
+    if (!msr_android_open_user_folder()) std::fprintf(stderr, "launcher: no app opens the user folder\n");
 #else
     Child c;
 #ifdef __APPLE__
@@ -3415,7 +3447,7 @@ void ReadGame() {
     S.game = game;
     S.game_note = CheckGame(S.game);
 #ifdef __ANDROID__
-    if (S.game.empty()) S.game_note = "Copy your game file (a decrypted .3ds, .cci, .cxi or .zcci) into the user folder below.";
+    if (S.game.empty()) S.game_note = "Copy your game file (a decrypted .3ds, .cci, .cxi or .zcci) into the user folder below (Open the user folder in Files).";
 #endif
 }
 
@@ -3459,6 +3491,7 @@ int Launcher() {
     }
     std::fprintf(stderr, "launcher: GPU driver for the game: %s\n", !S.gpu_driver_option ? "the system's (not an Adreno GPU)"
                  : S.gpu_driver.empty() ? "the system's" : S.gpu_driver.c_str());
+    FirstResolution(settings);
 #endif
     Publish();
 #ifndef __ANDROID__

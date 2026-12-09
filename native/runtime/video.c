@@ -1088,6 +1088,8 @@ static void gpu_driver_failed(const char *why) {
 /* The Vulkan device's vendor (the launcher's GPU driver is for Qualcomm's Adreno GPUs, 0x5143); 0 without Vulkan */
 static uint32_t vk_vendor;
 unsigned video_gpu_vendor(void) { return vk_vendor; }
+static char vk_device_name[256];   /* (the Android launcher's first-start resolution: #37) */
+const char *video_gpu_name(void) { return vk_device_name; }
 
 static int vk_open(int win_w, int win_h, int probe) {
     const char *no_vk = getenv("PWR_NO_VULKAN");
@@ -1227,6 +1229,7 @@ static int vk_open(int win_w, int win_h, int probe) {
             snprintf(bar_text, sizeof bar_text, bar > 300.0 * 1048576 ? ", Resizable BAR on (%.1f GB)" : bar > 0 ? ", Resizable BAR off (%.0f MB)"
                      : ", no graphics memory the processor writes", bar > 300.0 * 1048576 ? bar / 1073741824.0 : bar / 1048576.0);
         fprintf(stderr, "video: Vulkan device %s (%s, %.1f GB of graphics memory, driver %s%s)\n", pp.deviceName, kind, local / 1073741824.0, driver, bar_text);
+        snprintf(vk_device_name, sizeof vk_device_name, "%s", pp.deviceName);
     }
     /* whose driver (pica_vk.c: ARM's gets the depth and stencil state in its pipelines). Vulkan 1.2's driver ID where the
        device has it, else the vendor: ARM's and Qualcomm's own drivers on the phones of before 1.2 (Mesa's report 1.2+) */
