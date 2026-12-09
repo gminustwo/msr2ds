@@ -840,7 +840,7 @@ void ControlsIcons() {
         const float baseline = it.y + it.h / 2 + ascent * s / 2;
         for (const MsrGlyph& g : glyphs) {
             MsrGuiItem t = it;
-            t.atlas = MSR_ATLAS_FONT;
+            t.atlas = g.atlas;
             std::copy(g.uv, g.uv + 4, t.uv);
             t.x = pen + g.left * s; t.y = baseline - g.top * s; t.w = g.w * s; t.h = g.h * s;
             t.glyph = 1;
@@ -1717,7 +1717,7 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
                         q.style[0] = alpha; q.style[3] = 5.f;
                         std::copy(TextColor, TextColor + 4, q.color);
                         q.source = 3;
-                        q.atlas = MSR_ATLAS_FONT;
+                        q.atlas = g.atlas;
                         quads.push_back(q);
                         pen += g.advance * k;
                     }

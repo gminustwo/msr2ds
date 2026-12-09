@@ -434,7 +434,7 @@ void Label(u32 o, const MsrGuiItem& base, const TextFields& at) {
                 it.additive = 1;
                 pen += p.w * sx;
             } else {
-                it.atlas = MSR_ATLAS_FONT;
+                it.atlas = p.g.atlas;
                 std::memcpy(it.uv, p.g.uv, sizeof p.g.uv);
                 it.x = pen + p.g.left * sx; it.y = baseline - p.g.top * sy; it.w = p.g.w * sx; it.h = p.g.h * sy;
                 it.additive = 0;
