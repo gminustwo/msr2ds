@@ -46,6 +46,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <sched.h>
+#include <time.h>
 extern int g_input_none;
 
 #define TOP_W 400
@@ -538,6 +540,117 @@ double video_display_hz(void) {
    Faster than the display: mailbox (frames replaced, the game never waits for it), else FIFO. Without V-Sync: mailbox,
    else immediate (tearing). */
 static VkPresentModeKHR sc_present_mode;   /* the swapchain's (create_swapchain) */
+
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)
+#define MSR_PRESENT_WAIT 1   /* (Windows: only as a test, PWR_PRESENT_WAIT=1, beside DWM's clock: main.c PWR_VBLANK_COMPARE) */
+#endif
+#ifdef MSR_PRESENT_WAIT
+/* ---- the display's vblanks from the presents (#108) ----
+   On Windows the game's VBlank tick follows the display's own vblanks (main.c next_tick, from DWM's composition clock):
+   on the computer's clock alone the two drift apart, and every few seconds a frame shows a refresh early or late (#49: a
+   judder that comes and goes, at any frame rate). Linux has no such clock to ask, so the presents give it: each is given
+   an id (VK_KHR_present_id), and a thread of its own notes when each reaches the screen (VK_KHR_present_wait), which
+   with FIFO is a vblank. From those moments, the display's period (over seconds) and a recent vblank, which
+   video_vblank_timing gives next_tick as DWM's are given on Windows.
+   vkWaitForPresentKHR needs the swapchain to itself (externsync), so its waits are short (0.3 ms) and under pw_lock,
+   which the main thread takes around its acquire and present; a moment the waiter could not have seen closely (its
+   wait came late) is left out. Without the extensions (or V-Sync), the tick stays on the computer's clock, as before.
+   PWR_NO_PRESENT_WAIT=1: never. */
+static int pw_on;                          /* the device has both extensions, enabled (vk_open) */
+static PFN_vkWaitForPresentKHR pw_wait;
+static pthread_mutex_t pw_lock = PTHREAD_MUTEX_INITIALIZER;   /* the swapchain between the main thread and the waiter */
+static VkSwapchainKHR pw_swap;             /* the swapchain the waiter may wait on (NULL while it changes) */
+static uint64_t pw_next_id = 1;            /* the next present's id (increasing across swapchains) */
+static volatile uint64_t pw_sent, pw_done; /* the last id presented on pw_swap, and the last seen reaching the screen */
+static volatile int pw_fifo;               /* the swapchain presents in FIFO (vblanks) */
+static double pw_nominal;                  /* 1 / the display's refresh as SDL has it (main thread's, at attach) */
+static pthread_mutex_t pw_est_lock = PTHREAD_MUTEX_INITIALIZER;
+static double pw_t0, pw_last, pw_phase, pw_period; static double pw_count; static int pw_have;
+static double pw_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }   /* main.c now_s's */
+/* a present seen reaching the screen at t (within ~0.3 ms) */
+static void pw_sample(double t) {
+    pthread_mutex_lock(&pw_est_lock);
+    const double p = pw_period > 0 ? pw_period : pw_nominal;
+    if (!pw_have || p <= 0 || t - pw_last > 0.5) {   /* the first, or after a pause (a menu, loading, minimized): start again */
+        pw_have = 1; pw_t0 = pw_phase = pw_last = t; pw_count = 0;
+        pthread_mutex_unlock(&pw_est_lock);
+        return;
+    }
+    double k = floor((t - pw_last) / p + 0.5); if (k < 1) k = 1;
+    const double predicted = pw_phase + k * p, err = t - predicted;
+    if (fabs(err) > p * 0.3) {   /* not on the vblank grid: a skipped refresh's guess was wrong, or the display changed */
+        pw_t0 = pw_phase = pw_last = t; pw_count = 0;
+        pthread_mutex_unlock(&pw_est_lock);
+        return;
+    }
+    pw_count += k; pw_last = t;
+    pw_phase = predicted + err * 0.2;                          /* the vblank's moment, smoothed */
+    if (pw_count >= 60) pw_period = (pw_phase - pw_t0) / pw_count;   /* the period over the whole run of vblanks */
+    if (pw_count > 60 * 240) { pw_t0 = pw_phase; pw_count = 0; }     /* a fresh baseline every minute or so */
+    pthread_mutex_unlock(&pw_est_lock);
+}
+/* main.c next_tick: the display's period and a recent vblank (CLOCK_MONOTONIC seconds): 1 while they are known */
+int video_vblank_timing(double *period, double *vblank) {
+    if (!pw_on || !pw_fifo) return 0;
+    pthread_mutex_lock(&pw_est_lock);
+    const int ok = pw_have && pw_period > 0 && pw_count >= 120 && pw_clock() - pw_last < 1.0 && pw_nominal > 0 &&
+                   fabs(pw_period - pw_nominal) < pw_nominal * 0.02;
+    if (ok) { *period = pw_period; *vblank = pw_phase; }
+    const double hz = pw_period > 0 ? 1.0 / pw_period : 0;
+    pthread_mutex_unlock(&pw_est_lock);
+    static int told;
+    if (ok && !told) { told = 1; fprintf(stderr, "video: the display's vblanks from the presents (VK_KHR_present_wait): %.3f Hz\n", hz); }
+    return ok;
+}
+static void *pw_thread(void *arg) {
+    (void)arg;
+    double last_end = pw_clock();
+    for (;;) {
+        if (pw_done >= pw_sent || !pw_swap) { k_sleep_ns(200000); last_end = pw_clock(); continue; }
+        const double asked = pw_clock();
+        pthread_mutex_lock(&pw_lock);
+        const double in = pw_clock();
+        VkResult r = VK_TIMEOUT;
+        const uint64_t id = pw_done + 1;
+        if (pw_swap && id <= pw_sent) r = pw_wait(dev, pw_swap, id, 300000);   /* 0.3 ms */
+        const double out = pw_clock();
+        pthread_mutex_unlock(&pw_lock);
+        if (r == VK_SUCCESS) {
+            pw_done = id;
+            /* when it reached the screen: during this wait (precise), or before it, since the last one ended (close only if
+               that gap was short) */
+            if (out - in > 0.00002) { if (in - asked < 0.0003) pw_sample(out); }
+            else if (in - last_end < 0.0003) pw_sample((last_end + in) / 2);
+        } else if (r != VK_TIMEOUT) {   /* out of date, lost: this swapchain's ids are done with */
+            pw_done = pw_sent;
+        }
+        last_end = out;
+        if (r == VK_TIMEOUT) sched_yield();   /* (the main thread's turn at the lock) */
+    }
+    return NULL;
+}
+/* before the swapchain changes or goes (create_swapchain, recreate_surface, the end): the waiter lets go of it */
+static void pw_detach(void) {
+    if (!pw_on) return;
+    pthread_mutex_lock(&pw_lock); pw_swap = VK_NULL_HANDLE; pw_done = pw_sent; pthread_mutex_unlock(&pw_lock);
+}
+static void pw_attach(void) {   /* after: the new swapchain's presents */
+    if (!pw_on || !swap) return;
+    const double hz = video_display_hz();
+    pthread_mutex_lock(&pw_lock);
+    pw_swap = swap; pw_done = pw_sent; pw_fifo = sc_present_mode == VK_PRESENT_MODE_FIFO_KHR; pw_nominal = hz > 0 ? 1.0 / hz : 0;
+    pthread_mutex_unlock(&pw_lock);
+    static int started;
+    if (!started) { pthread_t t; started = pthread_create(&t, NULL, pw_thread, NULL) == 0; if (started) pthread_detach(t); }
+}
+#define PW_LOCK() do { if (pw_on) pthread_mutex_lock(&pw_lock); } while (0)
+#define PW_UNLOCK() do { if (pw_on) pthread_mutex_unlock(&pw_lock); } while (0)
+#else
+static void pw_detach(void) {}
+static void pw_attach(void) {}
+#define PW_LOCK() do {} while (0)
+#define PW_UNLOCK() do {} while (0)
+#endif
 static VkPresentModeKHR present_mode(void) {
     const double hz = video_display_hz();
     if (opt_vsync && (target_fps <= 60 || (hz > 0 && target_fps <= hz + 1))) return VK_PRESENT_MODE_FIFO_KHR;
@@ -694,6 +807,7 @@ static int create_swapchain(void) {
         .preTransform = transform, .compositeAlpha = alpha,
         .presentMode = present_mode(), .clipped = VK_TRUE, .oldSwapchain = swap };
     sc_present_mode = ci.presentMode;
+    pw_detach();   /* (the waiter lets go of the old one: creating the new one takes it) */
     VkSwapchainKHR old = swap;
     VkResult sr = test_refuse ? (test_refuse == 2 ? VK_ERROR_INITIALIZATION_FAILED : VK_ERROR_SURFACE_LOST_KHR)   /* (PWR_TEST_SURFACE_LOST) */
                               : vkCreateSwapchainKHR(dev, &ci, NULL, &swap);
@@ -719,6 +833,7 @@ static int create_swapchain(void) {
         return -1;
     }
     if (old) vkDestroySwapchainKHR(dev, old, NULL);
+    pw_attach();
     sc_count = MAX_IMAGES; VK(vkGetSwapchainImagesKHR(dev, swap, &sc_count, sc_images));
     {   /* what the presentation waits on (main.c's "presenting waits" line) */
         static const char *pm[4] = { "immediate", "mailbox", "FIFO", "FIFO relaxed" };
@@ -813,6 +928,7 @@ static int recreate_surface(void) {
     const char *was = stage_set(STAGE_MAIN, "making the window's surface again");
     init_error[0] = 0;
     queue_acquire(); vk_wait_device(dev); queue_release();
+    pw_detach();
     if (swap) { vkDestroySwapchainKHR(dev, swap, NULL); swap = VK_NULL_HANDLE; }
     vkDestroySurfaceKHR(inst, surf, NULL); surf = VK_NULL_HANDLE;
     if (!vk_create_surface(win, inst, &surf)) {
@@ -1160,6 +1276,29 @@ static int vk_open(int win_w, int win_h, int probe) {
 #endif
     PFN_vkGetPhysicalDeviceFeatures2 features2 = inst_version >= VK_API_VERSION_1_1
         ? (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFeatures2") : NULL;
+#ifdef MSR_PRESENT_WAIT
+    /* the presents' ids and waits (#108: the display's vblanks on Linux), where the device has both */
+    VkPhysicalDevicePresentIdFeaturesKHR pid_have = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR },
+                                         pid_on = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .presentId = VK_TRUE };
+    VkPhysicalDevicePresentWaitFeaturesKHR pwf_have = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR },
+                                           pwf_on = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .presentWait = VK_TRUE };
+    int has_present_wait = 0;
+    {
+        int id = 0, wait = 0;
+        uint32_t nx = 0; vkEnumerateDeviceExtensionProperties(phys, NULL, &nx, NULL);
+        VkExtensionProperties *xp = calloc(nx ? nx : 1, sizeof *xp); vkEnumerateDeviceExtensionProperties(phys, NULL, &nx, xp);
+        for (uint32_t i = 0; i < nx; i++) {
+            if (!strcmp(xp[i].extensionName, VK_KHR_PRESENT_ID_EXTENSION_NAME)) id = 1;
+            if (!strcmp(xp[i].extensionName, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) wait = 1;
+        }
+        free(xp);
+        has_present_wait = id && wait && safe_level < 1 && !getenv("PWR_NO_PRESENT_WAIT");
+#ifdef _WIN32
+        has_present_wait = has_present_wait && getenv("PWR_PRESENT_WAIT");   /* (DWM's clock is Windows' own) */
+#endif
+        if (has_present_wait) { pwf_have.pNext = f13.pNext; pid_have.pNext = &pwf_have; f13.pNext = &pid_have; }
+    }
+#endif
     if (pp.apiVersion >= VK_API_VERSION_1_3 && features2 && !force11) features2(phys, &f2);
     /* push descriptors where the device has them, else descriptor sets in their place (vk_push.c) */
     vk13 = pp.apiVersion >= VK_API_VERSION_1_3 && f13.dynamicRendering && f13.shaderDemoteToHelperInvocation && !(no_vk && !strcmp(no_vk, "13")) && !force11;
@@ -1204,6 +1343,19 @@ static int vk_open(int win_w, int win_h, int probe) {
        store actions differ) */
     g_vk_attachment_none = vk_hw && !has_portability_subset && op_none;
     if (g_vk_attachment_none) dext[ndext++] = op_none;
+#ifdef MSR_PRESENT_WAIT
+    pw_on = has_present_wait && vk13 && pid_have.presentId && pwf_have.presentWait && ndext + 2 <= sizeof dext / sizeof *dext;
+    if (pw_on) {
+        dext[ndext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        dext[ndext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+        pwf_on.pNext = en13.pNext; pid_on.pNext = &pwf_on; en13.pNext = &pid_on;
+    }
+#ifdef _WIN32
+    if (getenv("PWR_PRESENT_WAIT"))
+#endif
+    fprintf(stderr, "video: the display's vblanks from the presents: %s\n", pw_on ? "VK_KHR_present_wait (the VBlank tick follows them with FIFO)"
+            : has_present_wait ? "the extensions are there, their features not" : "no VK_KHR_present_wait: the VBlank tick on the computer's clock");
+#endif
     if (vk_hw) fprintf(stderr, "video: depth left alone by passes that don't use it: %s\n", g_vk_attachment_none ? op_none : "no (loaded and stored)");
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = vk13 ? &en2 : NULL, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
         .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext, .pEnabledFeatures = g_vk_rp ? &en10 : NULL };
@@ -1218,6 +1370,9 @@ static int vk_open(int win_w, int win_h, int probe) {
     VK(vkCreateDevice(phys, &dci, NULL, &dev));
 #ifdef MSR_VOLK
     volkLoadDevice(dev);   /* the device's own functions, and Vulkan 1.3's (msr_vk13_load below) */
+#endif
+#ifdef MSR_PRESENT_WAIT
+    if (pw_on && !(pw_wait = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev, "vkWaitForPresentKHR"))) pw_on = 0;
 #endif
     stage_set(STAGE_MAIN, "setting up the device's functions");
     if (vk_hw) vk_push_init(dev, has_push && !getenv("PWR_VK_NO_PUSH"));   /* PWR_VK_NO_PUSH=1: the stand-in sets (vk_push.c), as on Mali */
@@ -1275,7 +1430,7 @@ static int vk_open_(int win_w, int win_h, int probe) {
 /* what vk_open opened, so that OpenGL can have the window. Past the device (rare: a failure making the swapchain or the
    presenter), the device and the instance are left as they are, unused. */
 static void vk_close(void) {
-    if (dev) { vk_wait_device(dev); if (swap) vkDestroySwapchainKHR(dev, swap, NULL); }
+    if (dev) { vk_wait_device(dev); pw_detach(); if (swap) vkDestroySwapchainKHR(dev, swap, NULL); }
     if (surf) vkDestroySurfaceKHR(inst, surf, NULL);
     if (inst && !dev) vkDestroyInstance(inst, NULL);
     if (win) SDL_DestroyWindow(win);
@@ -2576,7 +2731,9 @@ int video_frame(void) {
     vk_push_reset(&push_arena);   /* the last frame's sets are done with */
     uint32_t idx;
     stage_set(STAGE_MAIN, "waiting for the next swapchain image");
+    PW_LOCK();   /* (the vblank waiter's waits and this take turns at the swapchain: #108) */
     VkResult r = vkAcquireNextImageKHR(dev, swap, UINT64_MAX, sem_acquire, VK_NULL_HANDLE, &idx);
+    PW_UNLOCK();
 #ifdef __APPLE__
     if (export_metal && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {   /* MoltenVK: the drawable now, outside the queue (export_metal) */
         stage_set(STAGE_MAIN, "waiting for the window's next drawable (CAMetalLayer)");
@@ -2759,7 +2916,18 @@ int video_frame(void) {
         static double fps = -1, at; if (fps < 0) { const char *e = getenv("PWR_TEST_LIMITER"); fps = e ? atof(e) : 0; }
         if (fps > 0) { const double due = at + 1.0 / fps, t = wait_clock(); if (t < due) k_sleep_ns((int64_t)((due - t) * 1e9)); at = wait_clock(); }
     }
+#ifdef MSR_PRESENT_WAIT
+    /* each present's id, for the vblank waiter (#108) */
+    uint64_t pw_ids[2] = { 0, 0 };
+    VkPresentIdKHR pid = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = pi.swapchainCount, .pPresentIds = pw_ids };
+    if (pw_on && pw_swap == swap && swap) { pw_ids[0] = pw_next_id++; pi.pNext = &pid; }
+#endif
+    PW_LOCK();
     r = vkQueuePresentKHR(queue, &pi);
+#ifdef MSR_PRESENT_WAIT
+    if (pw_ids[0] && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) pw_sent = pw_ids[0];
+#endif
+    PW_UNLOCK();
     if (bottom_out) {   /* the window's result alone; the bottom output's own trouble stays its own */
         if (r != VK_ERROR_DEVICE_LOST) r = results[0];
 #ifdef __ANDROID__
