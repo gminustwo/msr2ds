@@ -794,6 +794,7 @@ extern "C" void msr_overlay_frame(void) {
         case Kind::LauncherGpuDriverInstall:
         case Kind::LauncherGpuDriverRemove:
         case Kind::LauncherDiscord:
+        case Kind::LauncherSupport:
         case Kind::LauncherReportLogs:
         case Kind::LauncherReportSend:
         case Kind::LauncherReportCancel:

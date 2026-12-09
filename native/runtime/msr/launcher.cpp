@@ -88,6 +88,8 @@
 #ifndef MSR_DISCORD_INVITE
 #define MSR_DISCORD_INVITE ""
 #endif
+// the launcher's Buy Me a Coffee button (GAME tab, under the Discord one): supporting the project
+#define MSR_SUPPORT_PAGE "https://buymeacoffee.com/rengar"
 
 extern "C" {
 int video_init(int scale);
@@ -3157,6 +3159,7 @@ void Publish() {
         s.report_issue = S.report_issue;
         s.report_signed_in = !S.report_token.empty();
         s.discord = MSR_DISCORD_INVITE;
+        s.support = MSR_SUPPORT_PAGE;
         s.report_tab = true;
     }
     static const bool reports = ReportOption();
@@ -3300,6 +3303,10 @@ extern "C" void msr_launcher_action(int kind, const char* text) {
         break;
     }
     case Kind::LauncherDiscord: OpenPage(MSR_DISCORD_INVITE); break;
+    case Kind::LauncherSupport:
+        std::fprintf(stderr, "launcher: opening Buy Me a Coffee\n");
+        OpenPage(MSR_SUPPORT_PAGE);
+        break;
     case Kind::LauncherReportLogs: {
         auto logs = ScanLogs();
         std::scoped_lock lock{S.lock};
