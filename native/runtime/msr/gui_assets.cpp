@@ -20,6 +20,13 @@
 // and the offset of its glyph records (+0x20): 14 bytes each, x, y, w, h (u16), left bearing and height of the top above
 // the baseline (s16), advance (u16), in the atlas' pixels. system/fonts/symbols/glyphtable.buct (MUCT, in the
 // discardables package) maps characters to glyph numbers: count at +8, offset at +0xC, (code, glyph) u32 pairs.
+// After the header (0x28) an MFNT names its atlas and its glyph table.
+//
+// The Japanese game's guimanager.lua gives digital_small, _medium and _hefty system/fonts/testfont10jap, 14jap and
+// 18jap.bfont (packs/system/fonts_jp_discardables.pkg; sizes 14, 17 and 20), on their own atlas
+// system/fonts/textures/japfnt.bctex (fonts_jp.pkg, 1024x512) and glyph table glyphtablejap.buct: its menus' and
+// prologue's labels name those, and drawn with only the others they were left out (#104: the file select's prompts,
+// the prologue's text once it had shown).
 //
 // The sprites' rectangles are gui/scripts/sprites_*.lc's (USA release), in pixels of the atlas from its top-left.
 #include <algorithm>
@@ -32,6 +39,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "dump.h"
 #include "msr.h"
 
 namespace {
@@ -52,6 +60,7 @@ constexpr AtlasDef Atlases[MSR_ATLAS_COUNT] = {
     {"system/fonts/textures/defaultfnt.bctex", "packs/system/system.pkg", 512, 256},
     {"gui/textures/white.bctex", nullptr, 1, 1},
     {"gui/textures/texturehudmainmenu.bctex", nullptr, 256, 256},
+    {"system/fonts/textures/japfnt.bctex", "packs/system/fonts_jp.pkg", 1024, 512},   // the Japanese game's only
 };
 
 struct SpriteDef { int atlas; float u, v, w, h; };
@@ -71,14 +80,23 @@ constexpr SpriteDef Sprites[MSR_SPRITE_COUNT] = {
     {MSR_ATLAS_HUD, 3, 181, 61, 25},          // ButtonUpWindow (a popup's own "✔ Ⓐ" box)
 };
 
-struct FontDef { const char* path; };
+// A font: its file and package, its atlas, its glyph table (GlyphTables), and whether only the Japanese game has it
+struct FontDef { const char* path; const char* package; int atlas; int table; bool japanese; };
 constexpr const char* FontPackage = "packs/system/system_discardables.pkg";
-constexpr const char* GlyphTablePath = "system/fonts/symbols/glyphtable.buct";
+constexpr const char* JapanesePackage = "packs/system/fonts_jp_discardables.pkg";
+struct TableDef { const char* path; const char* package; };
+constexpr TableDef GlyphTables[2] = {
+    {"system/fonts/symbols/glyphtable.buct", FontPackage},
+    {"system/fonts/symbols/glyphtablejap.buct", JapanesePackage},
+};
 constexpr FontDef Fonts[MSR_FONT_COUNT] = {
-    {"system/fonts/mlsix16.bfont"},   // digital_hefty
-    {"system/fonts/mlsix18.bfont"},   // digital_big
-    {"system/fonts/mlsix14.bfont"},   // digital_medium
-    {"system/fonts/mlsix10.bfont"},   // digital_small
+    {"system/fonts/mlsix16.bfont", FontPackage, MSR_ATLAS_FONT, 0, false},   // digital_hefty
+    {"system/fonts/mlsix18.bfont", FontPackage, MSR_ATLAS_FONT, 0, false},   // digital_big
+    {"system/fonts/mlsix14.bfont", FontPackage, MSR_ATLAS_FONT, 0, false},   // digital_medium
+    {"system/fonts/mlsix10.bfont", FontPackage, MSR_ATLAS_FONT, 0, false},   // digital_small
+    {"system/fonts/testfont10jap.bfont", JapanesePackage, MSR_ATLAS_FONT_JP, 1, true},   // the Japanese game's
+    {"system/fonts/testfont14jap.bfont", JapanesePackage, MSR_ATLAS_FONT_JP, 1, true},
+    {"system/fonts/testfont18jap.bfont", JapanesePackage, MSR_ATLAS_FONT_JP, 1, true},
 };
 
 // The sprites a label's text may embed, @[NAME] (the buttons' icons: "Press @[A_ALT] to Start"), from
@@ -122,7 +140,7 @@ struct Atlas {
 std::atomic<int> load_state{0};   // 0 not started, 1 loading, 2 loaded (main thread may take it)
 Atlas atlases[MSR_ATLAS_COUNT];
 Font fonts[MSR_FONT_COUNT];
-std::vector<std::pair<u32, u32>> glyph_table;   // (character, glyph), sorted
+std::vector<std::pair<u32, u32>> glyph_tables[2];   // GlyphTables': (character, glyph), sorted
 bool taken = false;
 
 u32 Le32(const u8* p) { return static_cast<u32>(p[0]) | p[1] << 8 | p[2] << 16 | static_cast<u32>(p[3]) << 24; }
@@ -263,28 +281,38 @@ void Load() {
             file = file_set.Get(path, "packs/system/fonts_discardables.pkg");
         return file;
     };
+    const bool japanese = g_release == MSR_JAPAN;   // (only its game has the Japanese fonts and their atlas)
     for (int i = 0; i < MSR_ATLAS_COUNT; ++i) {
         if (i == MSR_ATLAS_WHITE) {   // WhiteSquare (ETC1 in the RomFS, which is not decoded here): white, made here
             atlases[i].decoded.assign(8 * 8 * 4, 255);
             atlases[i].decoded_w = atlases[i].decoded_h = 8;
             continue;
         }
+        if (i == MSR_ATLAS_FONT_JP && !japanese) continue;
         const bool ok = Decode(get(Atlases[i].path, Atlases[i].package), atlases[i]);
         if (ok) std::fprintf(stderr, "msr: GUI: %s, %ux%u format %d\n", Atlases[i].path, atlases[i].decoded_w, atlases[i].decoded_h, atlases[i].level0_fmt);
         else std::fprintf(stderr, "msr: GUI: %s could not be read: what it draws comes from the touch screen\n", Atlases[i].path);
     }
-    const std::vector<u8> table = get(GlyphTablePath, FontPackage);
-    if (table.size() >= 0x10 && std::memcmp(table.data(), "MUCT", 4) == 0) {
-        const u32 count = Le32(&table[8]), offset = Le32(&table[0xC]);
-        if (offset <= table.size() && (table.size() - offset) / 8 >= count) {
-            for (u32 i = 0; i < count; ++i) glyph_table.emplace_back(Le32(&table[offset + 8 * i]), Le32(&table[offset + 8 * i + 4]));
-            std::sort(glyph_table.begin(), glyph_table.end());
+    for (int t = 0; t < 2; ++t) {
+        if (t == 1 && !japanese) continue;
+        const std::vector<u8> table = get(GlyphTables[t].path, GlyphTables[t].package);
+        if (table.size() >= 0x10 && std::memcmp(table.data(), "MUCT", 4) == 0) {
+            const u32 count = Le32(&table[8]), offset = Le32(&table[0xC]);
+            if (offset <= table.size() && (table.size() - offset) / 8 >= count) {
+                for (u32 i = 0; i < count; ++i)
+                    glyph_tables[t].emplace_back(Le32(&table[offset + 8 * i]), Le32(&table[offset + 8 * i + 4]));
+                std::sort(glyph_tables[t].begin(), glyph_tables[t].end());
+            }
         }
+        if (glyph_tables[t].empty()) std::fprintf(stderr, "msr: GUI: %s could not be read\n", GlyphTables[t].path);
     }
     for (int i = 0; i < MSR_FONT_COUNT; ++i) {
-        if (!ReadFont(get(Fonts[i].path, FontPackage), fonts[i]) || glyph_table.empty()) {
+        if (Fonts[i].japanese && !japanese) continue;
+        if (!ReadFont(get(Fonts[i].path, Fonts[i].package), fonts[i]) || glyph_tables[Fonts[i].table].empty()) {
             fonts[i] = Font{};
             std::fprintf(stderr, "msr: GUI: %s could not be read\n", Fonts[i].path);
+        } else if (Fonts[i].japanese) {
+            std::fprintf(stderr, "msr: GUI: %s, %zu glyphs\n", Fonts[i].path, fonts[i].glyphs.size());
         }
     }
     load_state.store(2);
@@ -417,7 +445,7 @@ extern "C" int msr_gui_sprite(int sprite, int* atlas, float uv[4]) {
 }
 
 extern "C" int msr_gui_font(int font, float* size, float* ascent) {
-    if (font < 0 || font >= MSR_FONT_COUNT || !Ready() || fonts[font].glyphs.empty() || atlases[MSR_ATLAS_FONT].rgba.empty()) return 0;
+    if (font < 0 || font >= MSR_FONT_COUNT || !Ready() || fonts[font].glyphs.empty() || atlases[Fonts[font].atlas].rgba.empty()) return 0;
     *size = fonts[font].size;
     *ascent = std::round(fonts[font].size * .8f);
     return 1;
@@ -451,12 +479,15 @@ extern "C" int msr_gui_embedded(const char* name, size_t length, int* atlas, flo
 
 extern "C" int msr_gui_glyph(int font, unsigned code, MsrGlyph* out) {
     if (font < 0 || font >= MSR_FONT_COUNT || !Ready() || fonts[font].glyphs.empty()) return 0;
-    const auto it = std::lower_bound(glyph_table.begin(), glyph_table.end(), std::make_pair(static_cast<u32>(code), 0u));
-    u32 index = it != glyph_table.end() && it->first == code ? it->second : 0;   // glyph 0: the font's "unknown"
+    const auto& table = glyph_tables[Fonts[font].table];
+    const auto it = std::lower_bound(table.begin(), table.end(), std::make_pair(static_cast<u32>(code), 0u));
+    u32 index = it != table.end() && it->first == code ? it->second : 0;   // glyph 0: the font's "unknown"
     if (index >= fonts[font].glyphs.size()) index = 0;
     const Glyph& g = fonts[font].glyphs[index];
-    const AtlasDef& a = Atlases[MSR_ATLAS_FONT];
-    Inset(MSR_ATLAS_FONT, g.x / a.coord_w, g.y / a.coord_h, (g.x + g.w) / a.coord_w, (g.y + g.h) / a.coord_h, out->uv);
+    const int atlas = Fonts[font].atlas;
+    const AtlasDef& a = Atlases[atlas];
+    Inset(atlas, g.x / a.coord_w, g.y / a.coord_h, (g.x + g.w) / a.coord_w, (g.y + g.h) / a.coord_h, out->uv);
+    out->atlas = atlas;
     out->w = g.w;
     out->h = g.h;
     out->left = g.left;

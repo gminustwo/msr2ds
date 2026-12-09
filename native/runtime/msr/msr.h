@@ -222,7 +222,9 @@ int  msr_texture_copy(uint64_t key, uint8_t **rgba, uint32_t *w, uint32_t *h);
 
 /* ---- the game's interface pictures (gui_assets.cpp): its sprite sheets and fonts, drawn as the compositor's quads
    with source 3. All main thread; they start loading on the first call. ---- */
-enum { MSR_ATLAS_HUD_OPAQUE, MSR_ATLAS_HUD, MSR_ATLAS_FONT, MSR_ATLAS_WHITE, MSR_ATLAS_MAINMENU, MSR_ATLAS_COUNT };
+enum { MSR_ATLAS_HUD_OPAQUE, MSR_ATLAS_HUD, MSR_ATLAS_FONT, MSR_ATLAS_WHITE, MSR_ATLAS_MAINMENU,
+       MSR_ATLAS_FONT_JP,   /* the Japanese game's japfnt.bctex (#104) */
+       MSR_ATLAS_COUNT };
 /* An atlas (RGBA8, rows top-down) and its version: 0 until it is read, a new one when a pack's replacement arrives.
    The pixels stay valid until the version changes. */
 unsigned msr_gui_atlas(int atlas, const uint8_t **rgba, uint32_t *w, uint32_t *h);
@@ -235,10 +237,12 @@ enum {
 };
 /* A sprite's atlas and rectangle in it (u0, v0, u1, v1): 1, or 0 while that atlas is not there */
 int msr_gui_sprite(int sprite, int *atlas, float uv[4]);
-enum { MSR_FONT_HEFTY, MSR_FONT_BIG, MSR_FONT_MEDIUM, MSR_FONT_SMALL, MSR_FONT_COUNT };   /* digital_hefty, _big, ... */
-/* A glyph of a font, in MSR_ATLAS_FONT: its rectangle (uv), size, left bearing, height of its top above the baseline
-   and advance, in the font's pixels */
-typedef struct { float uv[4]; float w, h, left, top, advance; } MsrGlyph;
+enum { MSR_FONT_HEFTY, MSR_FONT_BIG, MSR_FONT_MEDIUM, MSR_FONT_SMALL,   /* digital_hefty, _big, ... */
+       MSR_FONT_JP_SMALL, MSR_FONT_JP_MEDIUM, MSR_FONT_JP_HEFTY,       /* the Japanese game's testfont10/14/18jap (#104) */
+       MSR_FONT_COUNT };
+/* A glyph of a font: its atlas (MSR_ATLAS_FONT, or MSR_ATLAS_FONT_JP for the Japanese fonts), its rectangle there (uv),
+   size, left bearing, height of its top above the baseline and advance, in the font's pixels */
+typedef struct { float uv[4]; float w, h, left, top, advance; int atlas; } MsrGlyph;
 int msr_gui_font(int font, float *size, float *ascent);   /* 1 when the font can be drawn; ascent: baseline below the top */
 int msr_gui_glyph(int font, unsigned code, MsrGlyph *glyph);
 /* By the game's own names' hashes (the packages' CRC-32 of a path): a font file's (MSR_FONT_*), a texture's
