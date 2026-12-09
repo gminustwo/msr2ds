@@ -214,21 +214,26 @@ int video_option(const char *name, const char *value) {
 /* The window and its display, for the log: once the graphics are open, and at each change of the window's mode after that
    (2026-11-19) */
 static int display_told;
+static void drawable_size(int *w, int *h);
 static void display_line(void) {
     if (!win) return;
     display_told = 1;
     const int d = SDL_GetWindowDisplayIndex(win); SDL_DisplayMode dm; memset(&dm, 0, sizeof dm);
     if (d < 0 || SDL_GetDesktopDisplayMode(d, &dm)) memset(&dm, 0, sizeof dm);
-    int ww = 0, wh = 0; SDL_GetWindowSize(win, &ww, &wh);
-    char dpi[32] = ""; float ddpi = 0;
+    int ww = 0, wh = 0, pw = 0, ph = 0; SDL_GetWindowSize(win, &ww, &wh); drawable_size(&pw, &ph);
+    char dpi[32] = "", pixels[48] = ""; float ddpi = 0;
     if (d >= 0 && !SDL_GetDisplayDPI(d, &ddpi, NULL, NULL) && ddpi > 0) snprintf(dpi, sizeof dpi, ", %.0f%% scaling", ddpi / 96.f * 100.f);
-    fprintf(stderr, "video: display: the window %s, %dx%d; the display %dx%d at %d Hz (%d of %d)%s; layout %s, window aspect %.2f\n",
+    if ((pw != ww || ph != wh) && pw > 0) snprintf(pixels, sizeof pixels, " (%dx%d pixels)", pw, ph);   /* (#105) */
+    const char *driver = SDL_GetCurrentVideoDriver();
+    fprintf(stderr, "video: display: the window %s, %dx%d%s; the display %dx%d at %d Hz (%d of %d)%s; layout %s, window aspect %.2f; SDL's %s video driver%s\n",
 #ifdef __ANDROID__
             "the whole screen",
 #else
             opt_fs == 1 ? "borderless fullscreen" : opt_fs == 2 ? "exclusive fullscreen" : "windowed",
 #endif
-            ww, wh, dm.w, dm.h, dm.refresh_rate, d + 1, SDL_GetNumVideoDisplays(), dpi, layout_names[opt_layout], opt_window_aspect);
+            ww, wh, pixels, dm.w, dm.h, dm.refresh_rate, d + 1, SDL_GetNumVideoDisplays(), dpi, layout_names[opt_layout], opt_window_aspect,
+            driver ? driver : "(none)",
+            driver && !strcmp(driver, "x11") && getenv("WAYLAND_DISPLAY") ? " (XWayland: a desktop's scaling stretches this window)" : "");
 }
 static void apply_fullscreen(void) {
 #ifdef __ANDROID__
@@ -655,6 +660,19 @@ static int create_swapchain(void) {
     }
     sc_extent = caps.currentExtent;
     if (sc_extent.width == UINT32_MAX) { int w, h; SDL_Vulkan_GetDrawableSize(win, &w, &h); sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; }
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* Wayland: the swapchain's size is the program's to choose, and Mesa's drivers report the window's size in the
+       desktop's scaled units there (1920x1080 on a 4K display at 200%), which the compositor then stretched: the window's
+       pixels, as SDL has them (#105) */
+    {
+        const char *driver = SDL_GetCurrentVideoDriver();
+        int w, h;
+        if (driver && !strcmp(driver, "wayland")) {
+            SDL_Vulkan_GetDrawableSize(win, &w, &h);
+            if (w > 0 && h > 0) { sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; }
+        }
+    }
+#endif
     VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
 #ifdef __ANDROID__
     /* a phone held sideways has a 90 degree transform (its panel is portrait): the picture stays upright in landscape
@@ -970,8 +988,9 @@ static int vk_open(int win_w, int win_h, int probe) {
     stage_set(STAGE_MAIN, "opening the window");
 #ifdef __ANDROID__
     const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN;   /* the whole screen, without the system bars */
-#elif defined(__APPLE__)
-    /* a Retina display's own pixels (the drawable is then larger than the window; input and the overlay map between them) */
+#elif defined(__APPLE__) || defined(__linux__)
+    /* a Retina display's own pixels (the drawable is then larger than the window; input and the overlay map between them);
+       on Linux a scaled Wayland desktop's (#105: KDE at 200% on a 4K screen; X11 has no such scaling, nothing changes) */
     const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 #else
     const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
@@ -1390,6 +1409,17 @@ int video_init(int scale) {
 #endif
 #ifdef _WIN32
     SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");   /* the device notifications on SDL's thread (pad_thread_main) */
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* On a Wayland desktop, Wayland first (#105): SDL 2 tries X11 first, so the window went through XWayland, where a
+       desktop's scaling (KDE at 200% on a 4K screen) gave it half the resolution and stretched it, blurry. Natively it
+       gets the display's pixels (SDL_WINDOW_ALLOW_HIGHDPI, drawable_size). X11 stays the fallback; gamescope (the Steam
+       Deck's game mode) and a Steam Deck keep X11, and the player's own SDL_VIDEODRIVER wins (an environment variable
+       outranks a hint set here). */
+    {
+        const char *wl = getenv("WAYLAND_DISPLAY");
+        if (wl && *wl && !getenv("GAMESCOPE_WAYLAND_DISPLAY") && !getenv("SteamDeck")) SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
+    }
 #endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | (g_input_none ? 0 : SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK))) { fprintf(stderr, "video: SDL_Init: %s\n", SDL_GetError()); return -1; }
     if (!g_input_none) pad_thread_start();
