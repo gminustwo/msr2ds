@@ -257,6 +257,7 @@ static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t
    monitor's own vblanks, 2 ms ahead of each, instead of the host clock's exact 144 Hz. With the latter the two drifted
    apart by a frame every few seconds, which a mailbox swapchain shows as a frame dropped or repeated (a hitch every ~7 s).
    Windows (DWM) gives the refresh period and the time of the last vblank. PWR_NO_DISPLAY_SYNC=1: the host clock. */
+int video_vblank_timing(double *period, double *vblank);   /* video.c: the display's vblanks from the presents (#108) */
 #ifdef _WIN32
 #include <dwmapi.h>
 static int display_timing(double *period, double *vblank) {
@@ -267,6 +268,12 @@ static int display_timing(double *period, double *vblank) {
     *period = (double)ti.qpcRefreshPeriod / (double)f.QuadPart;
     *vblank = now - (double)(c.QuadPart - (LONGLONG)ti.qpcVBlank) / (double)f.QuadPart;
     return *period > 1.0 / 400 && *period < 1.0 / 20;
+}
+#elif defined(__linux__) && !defined(__ANDROID__)
+/* Linux: from the presents (video.c, VK_KHR_present_wait: the moments frames reached the screen with FIFO), on this
+   clock (CLOCK_MONOTONIC); without the extension, V-Sync or the OpenGL renderer, the host clock as before (#108) */
+static int display_timing(double *period, double *vblank) {
+    return !video_gl() && video_vblank_timing(period, vblank) && *period > 1.0 / 400 && *period < 1.0 / 20;
 }
 #else
 static int display_timing(double *period, double *vblank) { (void)period; (void)vblank; return 0; }
@@ -286,8 +293,39 @@ static double next_tick(double next, int fps) {
         checked = t; ok = display_timing(&period, &vblank);
         const double hz = video_display_hz();
         if (ok && hz > 0 && fabs(1.0 / period - hz) > 1.5 + hz * 0.01) ok = 0;   /* another display's clock */
+#ifdef _WIN32
+        {   /* PWR_VBLANK_COMPARE=1 (with PWR_PRESENT_WAIT=1): DWM's vblanks beside the ones the presents give (#108's
+               Linux source checked against Windows' own), every 2 s */
+            static double told; double p2, v2;
+            if (ok && getenv("PWR_VBLANK_COMPARE") && t - told > 2.0) {
+                told = t;
+                if (video_vblank_timing(&p2, &v2)) {
+                    double d = fmod(v2 - vblank, period); if (d > period / 2) d -= period; if (d < -period / 2) d += period;
+                    fprintf(stderr, "test: vblanks: DWM %.4f Hz, the presents %.4f Hz, theirs %.3f ms after DWM's\n", 1.0 / period, 1.0 / p2, d * 1e3);
+                } else fprintf(stderr, "test: vblanks: DWM %.4f Hz, the presents not yet\n", 1.0 / period);
+            }
+        }
+#endif
     }
     const double n = ok ? floor(step / period + 0.5) : 0;   /* vblanks a frame */
+    if (!off && ok && fabs((n < 1 ? 1 : n) * period - step) > step * 0.015) {
+        /* (#108) a frame rate that is not a whole number of the display's refreshes: with V-Sync each frame shows for one
+           refresh or the next in turn (144 FPS on 240 Hz: 1 and 2), uneven motion however steady the frame rate. Once
+           for each rate and display, with the even ones */
+        static int told_fps; static double told_hz;
+        const double hz = 1.0 / period, per = step / period;   /* refreshes a VBlank tick (60 Hz below 60 FPS) */
+        if (told_fps != fps || fabs(told_hz - hz) > 1.0) {
+            told_fps = fps; told_hz = hz;
+            static const int choices[] = { 30, 60, 90, 120, 144 };
+            char even[64] = ""; size_t e = 0;
+            for (int i = 0; i < 5; i++) {
+                const double r = hz / (choices[i] > 60 ? choices[i] : 60);
+                if (r >= 1.0 && fabs(r - floor(r + 0.5)) < 0.015 * r) e += (size_t)snprintf(even + e, sizeof even - e, "%s%d", e ? ", " : "", choices[i]);
+            }
+            fprintf(stderr, "native: %d FPS on a %.2f Hz display: %.2f refreshes a VBlank tick, so with V-Sync frames show for %.0f or %.0f in turn "
+                    "(uneven motion); even here: %s\n", fps, hz, per, floor(per), floor(per) + 1, e ? even : "none of the choices");
+        }
+    }
     if (off || !ok || n < 1 || fabs(n * period - step) > step * 0.015) return next + step;
     if (!logged) { logged = 1; fprintf(stderr, "native: VBlank follows the display (%.3f Hz%s)\n", 1.0 / period, n > 1 ? ", every other vblank or more" : ""); }
     const double lead = 0.002, want = next + step + lead;   /* the display vblank nearest to one frame on, less the lead */
