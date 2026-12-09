@@ -233,6 +233,21 @@ void msr_android_open_url(const char *url) {
     (*env)->DeleteLocalRef(env, activity);
 }
 
+int msr_android_open_user_folder(void) {
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject activity = (jobject)SDL_AndroidGetActivity();
+    if (!env || !activity) return 0;
+    jclass cls = (*env)->GetObjectClass(env, activity);
+    jmethodID open = (*env)->GetMethodID(env, cls, "openUserFolder", "()Z");
+    jboolean ok = JNI_FALSE;
+    if (open) ok = (*env)->CallBooleanMethod(env, activity, open);
+    else fprintf(stderr, "android: MsrActivity.openUserFolder is missing\n");
+    jni_failed(env);
+    (*env)->DeleteLocalRef(env, cls);
+    (*env)->DeleteLocalRef(env, activity);
+    return ok == JNI_TRUE;
+}
+
 int msr_android_http(const char *method, const char *url, const char *headers, const char *body_path, const char *out_path) {
     JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();   /* (SDL attaches the calling thread) */
     jobject activity = (jobject)SDL_AndroidGetActivity();

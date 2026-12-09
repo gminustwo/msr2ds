@@ -111,6 +111,30 @@ public class MsrActivity extends SDLActivity {
     }
 
     /** From the launcher: a page in the system's browser (the Discord invite, GitHub's sign-in page, an issue). */
+    /**
+     * From the launcher's Open in Files (launcher.cpp, through android.c): the system's file browser at the user folder
+     * (UserFolderProvider, #109), where files are copied in from Downloads or an SD card. Returns false when no app
+     * opens it (the launcher then says where the folder is).
+     */
+    public boolean openUserFolder() {
+        final Uri root = android.provider.DocumentsContract.buildRootUri(UserFolderProvider.AUTHORITY, UserFolderProvider.ROOT_ID);
+        final String[] apps = { null, "com.google.android.documentsui", "com.android.documentsui" };   // (some phones' builds
+        for (String pkg : apps) {                                                                        // take it only by name)
+            try {
+                final Intent view = new Intent(Intent.ACTION_VIEW);
+                view.setDataAndType(root, android.provider.DocumentsContract.Root.MIME_TYPE_ITEM);
+                if (pkg != null) view.setPackage(pkg);
+                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(view);
+                return true;
+            } catch (ActivityNotFoundException e) {
+                // the next
+            }
+        }
+        System.err.println("msr: no app opens the user folder");
+        return false;
+    }
+
     public void openUrl(String url) {
         try {
             final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));

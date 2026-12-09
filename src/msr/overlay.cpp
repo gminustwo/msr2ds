@@ -1634,9 +1634,14 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             const ImVec2 button{-FLT_MIN, 0.f};
             if (l.active) {
 #ifdef __ANDROID__
-                // msr-native's Android app: no folders to open; a PC reaches this one over USB
+                // msr-native's Android app: the system's Files app opens the folder (its provider, #109: phones keep
+                // Android/data from file managers); a PC reaches it over USB
+                if (ImGui::Button("Open the user folder in Files", button)) {
+                    Act(OverlayAction::Kind::LauncherFolder);
+                }
                 Note(("The user folder (saves, settings, game mods, texture packs, the game file and the native "
-                      "code): " + l.folder + ". From a PC over USB: Android/data/io.github.gminustwo.msrnative/files/user.")
+                      "code): " + l.folder + ". Copy files in with the Files app (msr2ds is among its places, beside "
+                      "Downloads), or from a PC over USB: Android/data/io.github.gminustwo.msrnative/files/user.")
                          .c_str());
 #else
                 if (ImGui::Button("Open the user folder", button)) {
