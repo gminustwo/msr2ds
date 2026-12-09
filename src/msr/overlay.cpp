@@ -1715,6 +1715,12 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     }
                     Note("Chat and news. Bug reports go on GitHub Issues, from the REPORT tab.");
                 }
+                if (!l.support.empty()) {   // supporting the project (the launcher only)
+                    if (ImGui::Button("Buy Me a Coffee", button)) {
+                        Act(OverlayAction::Kind::LauncherSupport);
+                    }
+                    Note("Opens buymeacoffee.com/rengar in your browser, to support msr2ds's development.");
+                }
             } else {
                 if (ImGui::Button("Resume", button)) {
                     SetVisible(false);

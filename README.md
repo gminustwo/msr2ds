@@ -350,8 +350,9 @@ same `settings.ini`; LB and RB switch tabs.
   **Discord Rich Presence** (on: with the Discord app open on the same computer,
   your Discord profile shows that you're playing, the area you're in and the
   Metroids left; not in the Android app); **Join the msr2ds Discord**; in the
-  game, Resume, Quick save, Quick load, Restart, **Quit to the launcher** (when
-  the launcher was skipped) and Quit.
+  launcher, **Buy Me a Coffee** (support the project); in the game, Resume,
+  Quick save, Quick load, Restart, **Quit to the launcher** (when the launcher
+  was skipped) and Quit.
 
   **3DS mode** (off by default; in the launcher under Play, and on the game's
   Game tab, from the next start): the game laid out as the 3DS shows it. Both
