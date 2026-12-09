@@ -429,6 +429,7 @@ void Boot(bool packs_given) {
     if (!packs_given) {
         for (const auto& pack : TexturePacks()) {
             if (pack.enabled) msr_textures_add_pack(pack.path.c_str());
+            else std::fprintf(stderr, "msr: texture pack %s is off (the Textures tab)\n", pack.path.c_str());   // (#76)
         }
     }
     booted = Pending();

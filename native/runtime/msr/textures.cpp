@@ -508,10 +508,17 @@ extern "C" int msr_textures_add_pack(const char* dir) {
     // pack.json nearest the pack's top: its options, from the first pack only (as the emulator's build)
     fs::path config;
     std::size_t depth = SIZE_MAX, before = files.size();
+    // what the folder held besides the textures it took (the log, when it took none: #76)
+    std::size_t entries = 0, unreadable = 0, other_png = 0;
+    std::string other_example;
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (ec || !it->is_regular_file(ec)) continue;
-        const std::string name = Utf8(it->path().filename());
+        ++entries;
+        if (ec) { ++unreadable; continue; }
+        if (!it->is_regular_file(ec)) continue;
+        // (the name's case is the pack maker's: "TEX1_..._MIP0.PNG" from some tools and file systems, #76)
+        std::string name = Utf8(it->path().filename());
+        for (char& c : name) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
         if (name == "pack.json" && static_cast<std::size_t>(it.depth()) < depth) {
             config = it->path();
             depth = static_cast<std::size_t>(it.depth());
@@ -519,8 +526,9 @@ extern "C" int msr_textures_add_pack(const char* dir) {
         }
         unsigned w, h, format;
         unsigned long long hash;
-        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".png") != 0 ||
-            std::sscanf(name.c_str(), "tex1_%ux%u_%llX_%u", &w, &h, &hash, &format) != 4) {
+        if (name.size() < 5 || name.compare(name.size() - 4, 4, ".png") != 0) continue;
+        if (std::sscanf(name.c_str(), "tex1_%ux%u_%llX_%u", &w, &h, &hash, &format) != 4) {
+            if (!other_png++) other_example = Utf8(it->path().lexically_relative(root));
             continue;
         }
         const auto mip = name.find("_mip");
@@ -540,6 +548,10 @@ extern "C" int msr_textures_add_pack(const char* dir) {
     packs.push_back(root);
     std::fprintf(stderr, "msr: texture pack %s: %zu textures%s\n", Utf8(root).c_str(), files.size() - before,
                  packs.size() == 1 ? (use_new_hash ? " (new hash)" : " (legacy hash)") : "");
+    if (files.size() == before)
+        std::fprintf(stderr, "msr: texture pack %s took none: %zu entries looked at, %zu unreadable, %zu other PNGs%s%s%s\n",
+                     Utf8(root).c_str(), entries, unreadable, other_png, other_png ? " (such as " : "",
+                     other_example.c_str(), other_png ? "; a pack's are named tex1_<w>x<h>_<hash>_<format>.png)" : "");
     return 0;
 }
 
