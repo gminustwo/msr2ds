@@ -47,6 +47,7 @@ struct PlayerSettings {
     bool fit_pause = true;  ///< The pause screen laid out over the whole window, its pieces keeping their shape
     float menu_backdrop = .75f; ///< Opacity of the card behind the title menus
     bool control_hints = true;  ///< Help text beside the pause menu, file select and touch mode
+    int touch_controls = 1;     ///< msr-native's on-screen touch controls (#110): 0 off, 1 auto (after a touch), 2 on
     float menu_scale = 1.34f;
     bool show_fps = false;
     int frame_rate = 60; ///< One of FrameRate::Choices (msr/frame_rate.h)
@@ -516,6 +517,7 @@ private:
     /// Beside the pause menu and file select: the controls the game only offers by touch, and
     /// how to reach them with touch mode; in touch mode, its own controls.
     void DrawControlHints(float width, float height);
+    void DrawTouchControls(float width, float height);   ///< msr-native's on-screen touch controls (#110)
     void DrawMenu(float scale, bool appearing);
     void DrawHint(float scale, float width, float height);
     void DrawFps(float scale, float width);

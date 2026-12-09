@@ -34,6 +34,11 @@ void PlayerSettings::Load(const std::string& path) {
     number("hud_scale", hud_scale);
     number("hud_opacity", hud_opacity);
     flag("show_minimap", show_minimap);
+    {   // (an int: the menu's choice)
+        float t = static_cast<float>(touch_controls);
+        number("touch_controls", t);
+        touch_controls = std::clamp(static_cast<int>(t), 0, 2);
+    }
     number("minimap_size", minimap_size);
     number("minimap_opacity", minimap_opacity);
     number("minimap_brightness", minimap_brightness);
@@ -112,6 +117,7 @@ void PlayerSettings::Save(const std::string& path) const {
     number("hud_scale", hud_scale);
     number("hud_opacity", hud_opacity);
     flag("show_minimap", show_minimap);
+    number("touch_controls", touch_controls);
     number("minimap_size", minimap_size);
     number("minimap_opacity", minimap_opacity);
     number("minimap_brightness", minimap_brightness);
@@ -251,6 +257,9 @@ extern "C" int msr_fxaa(void) {
 /// Texture packs' textures filtered smoothly (pica_vk.c, pica_gl.c sampler_for)
 extern "C" int msr_smooth_packs(void) {
     return MSR::Presentation::smooth_packs.load(std::memory_order_relaxed);
+}
+extern "C" int msr_settings_touch_controls(void) {   // (touch_controls.cpp, #110)
+    return std::clamp(MSR::GetOverlay().GetPlayerSettings().touch_controls, 0, 2);
 }
 extern "C" int msr_sharp_ui(void) {
     return MSR::Presentation::sharp_ui.load(std::memory_order_relaxed);
