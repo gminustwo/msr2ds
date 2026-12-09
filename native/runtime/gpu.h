@@ -71,6 +71,7 @@ void msr_overlay_start(int fullscreen, int resolution, int vsync, int volume, in
                        int power_saving);   /* msr/overlay_host.cpp */   /* before video_init: above 60, frames are presented without waiting for the display (mailbox) */
 int  video_frame(void);                                        /* present current screens; 0 when the window closed, or its */
 const char *video_end_reason(void);                            /* ...picture could not be shown again: why (else NULL) */
+const char *video_gpu_name(void);       /* the Vulkan device's name ("" with OpenGL) */
 int  video_gpu_memory(uint64_t *used, uint64_t *budget, uint64_t *size);   /* the GPU's memory in bytes: this program's
                                                                   use, the driver's budget, the heaps (0: not known) */
 int  video_stereo(void);                                       /* stereoscopic 3D shown now (both eyes): its mode, else 0 */
