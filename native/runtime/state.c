@@ -8,7 +8,8 @@
  * The file: "MSRNATST", the format version, flags (1 = zlib), the payload's size, the loaded program's hash (the dump
  * and the game mods' code: a state from other game files is refused), then the payload: sections, each a 4-character
  * tag, a 64-bit size and its data. The game's code (.text) is not in it: it is the dump's, and its words the frame
- * rate and the extras patch follow the current settings. */
+ * rate and the extras patch follow the current settings. "SAVE" holds the game's saves, put back on load (#111:
+ * state_saves.cpp); a state without it (made before) leaves the saves alone. */
 #include "state.h"
 #include "gpu.h"
 #include "runtime.h"
@@ -28,6 +29,8 @@
 
 #define STATE_VERSION 1
 extern uint32_t g_text_lo, g_text_hi;   /* main.c: the game's code, as loaded */
+void state_saves_save(SBuf *b);                           /* state_saves.cpp: the game's saves */
+int state_saves_load(SRd *r, char *note, size_t cap);
 extern uint64_t g_code_hash;
 
 void sb_put(SBuf *b, const void *d, size_t n) {
@@ -210,6 +213,7 @@ void msr_state_quick_save(void) {
     pica_state_save(&s); section(&j->body, "PICA", &s);
     dsp_state_save(&s); section(&j->body, "DSP ", &s);
     fs_state_save(&s); section(&j->body, "FS  ", &s);
+    state_saves_save(&s); section(&j->body, "SAVE", &s);       /* the game's saves as they are now (#111) */
     k_state_save_objects(&s); section(&j->body, "OBJS", &s);   /* last: every object named above */
     dsp_pause(0);
     gsp_release();
@@ -246,7 +250,8 @@ void msr_state_quick_load(void) {
     fclose(f);
     if (!ok) { free(data); say("The quick save could not be read"); return; }
     if (h.code_hash != g_code_hash) { free(data); say("Not loaded: the quick save is from other game files or mods"); return; }
-    SRd mem, kern, serv, gsp, pica, dsp, fs, objs;
+    SRd mem, kern, serv, gsp, pica, dsp, fs, objs, saves;
+    const int has_saves = !find_section(data, n, "SAVE", &saves);   /* (a state made before #111 has none) */
     if (find_section(data, n, "MEM ", &mem) || find_section(data, n, "KERN", &kern) || find_section(data, n, "SERV", &serv) ||
         find_section(data, n, "GSP ", &gsp) || find_section(data, n, "PICA", &pica) || find_section(data, n, "DSP ", &dsp) ||
         find_section(data, n, "FS  ", &fs) || find_section(data, n, "OBJS", &objs)) { free(data); say("The quick save is damaged"); return; }
@@ -256,6 +261,10 @@ void msr_state_quick_load(void) {
     if (k_abandon_all(3000)) fprintf(stderr, "state: not every thread stopped in time; loading anyway\n");
     if (gsp_quiesce(2000)) fprintf(stderr, "state: the GX worker did not finish in time; loading anyway\n");
     dsp_pause(1);
+    /* the game's saves first, while no thread can be in a save: they and the memory are from the same moment (#111) */
+    char note[600] = "the state is from an older version and has no saves: the game's saves were left as they are";
+    const int saves_put = has_saves ? state_saves_load(&saves, note, sizeof note) : 0;
+    fprintf(stderr, "state: %s\n", note);
     int bad = memory_load(&mem);
     k_state_load_objects(&objs);
     bad |= k_state_load(&kern);
@@ -270,5 +279,7 @@ void msr_state_quick_load(void) {
     gsp_release();
     k_state_resume();
     free(data);
-    say(bad ? "Loaded, but the quick save was damaged" : "Loaded");
+    say(bad ? "Loaded, but the quick save was damaged"
+        : saves_put < 0 ? "Loaded, but the saves could not be put back (see the log)"
+        : !has_saves ? "Loaded (an older quick save: the saves were left as they are)" : "Loaded");
 }

@@ -39,12 +39,16 @@ typedef struct { uint32_t id; char root[1024]; } Archive;   /* root empty = Self
 #define MAX_ARCH 32
 static Archive archives[MAX_ARCH];
 
-typedef struct { FILE *f; int romfs, write; char path[1600]; int ropen; int save; } FsFile;   /* path, write: to open it
-    again (save states); the RomFS has no FILE: it reads through the game file's handle (g_dump, dump.c), ropen while
-    open; save: a SaveData file (its changes marked for save sync) */
+typedef struct { FILE *f; int romfs, write; char path[1600]; int ropen; int save; uint64_t wrote; } FsFile;   /* path,
+    write: to open it again (save states); the RomFS has no FILE: it reads through the game file's handle (g_dump, dump.c),
+    ropen while open; save: a SaveData file (its changes marked for save sync); wrote: bytes written since it was opened
+    (the log's "save:" line when it closes) */
 typedef struct { DIR *d; char path[1200]; } FsDir;
 
 static const char *save_root(void) { const char *s = getenv("PWR_SAVE_DIR"); return s ? s : "save"; }
+const char *fs_save_dir(void) {   /* the SaveData archive's folder (save states carry its files: state_saves.cpp) */
+    static char p[1100]; snprintf(p, sizeof p, "%s/savedata", save_root()); return p;
+}
 
 static void mkdirs(const char *p) {
     char tmp[1200]; snprintf(tmp, sizeof tmp, "%s", p);
@@ -250,7 +254,7 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
         uint64_t off = cmd[1] | ((uint64_t)cmd[2] << 32); uint32_t size = cmd[3], buf = cmd[6];
         size_t n = 0;
         if (ff->save) recomp_saves_write_begin();   /* (save sync reads the save only between the game's writes) */
-        if (!ff->romfs) { fseeko(ff->f, (off_t)off, SEEK_SET); rt_mem_commit(buf, size); n = fwrite(g_mem + buf, 1, size, ff->f); fflush(ff->f); }
+        if (!ff->romfs) { fseeko(ff->f, (off_t)off, SEEK_SET); rt_mem_commit(buf, size); n = fwrite(g_mem + buf, 1, size, ff->f); fflush(ff->f); ff->wrote += n; }
         if (ff->save) recomp_saves_write_end();
         cmd[0] = HDR(0x803, 2, 2); cmd[1] = ff->romfs ? RES_UNSUPPORTED : RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xA; cmd[4] = buf; return;
     }
@@ -266,7 +270,15 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
         if (ff->save) recomp_saves_write_end();
         cmd[0] = HDR(0x805, 1, 0); cmd[1] = RES_OK; return;
     }
-    case 0x808: if (ff->f) fclose(ff->f); ff->f = NULL; ff->ropen = 0; cmd[0] = HDR(0x808, 1, 0); cmd[1] = RES_OK; return;   /* Close */
+    case 0x808:   /* Close */
+        if (ff->f) fclose(ff->f);
+        if (ff->save && ff->wrote) {   /* the game saved: which file (the log, beside the save states' lines: #111) */
+            const char *dir = fs_save_dir(), *rel = ff->path; size_t dl = strlen(dir);
+            if (!strncmp(rel, dir, dl)) rel += dl + (rel[dl] == '/');
+            fprintf(stderr, "save: the game wrote %s (%llu bytes)\n", rel, (unsigned long long)ff->wrote);
+            ff->wrote = 0;
+        }
+        ff->f = NULL; ff->ropen = 0; cmd[0] = HDR(0x808, 1, 0); cmd[1] = RES_OK; return;
     case 0x809: if (ff->f) fflush(ff->f); cmd[0] = HDR(0x809, 1, 0); cmd[1] = RES_OK; return;                  /* Flush */
     default:
         fprintf(stderr, "svc: unhandled fs file command %08x (replying success)\n", cmd[0]);
