@@ -431,6 +431,7 @@ void PlayerSettings::Load(const QString& path) {
     hdr_paper = file.value(QStringLiteral("hdr_paper"), hdr_paper).toFloat();
     fxaa = file.value(QStringLiteral("fxaa"), fxaa).toBool();
     smooth_packs = file.value(QStringLiteral("smooth_packs"), smooth_packs).toBool();
+    sharp_ui = file.value(QStringLiteral("sharp_ui"), sharp_ui).toBool();
     brightness = std::clamp(file.value(QStringLiteral("brightness"), brightness).toFloat(), .5f, 1.5f);
     contrast = std::clamp(file.value(QStringLiteral("contrast"), contrast).toFloat(), .5f, 1.5f);
     saturation = std::clamp(file.value(QStringLiteral("saturation"), saturation).toFloat(), .5f, 1.5f);
@@ -478,6 +479,7 @@ void PlayerSettings::Save(const QString& path) const {
     file.setValue(QStringLiteral("hdr_paper"), hdr_paper);
     file.setValue(QStringLiteral("fxaa"), fxaa);
     file.setValue(QStringLiteral("smooth_packs"), smooth_packs);
+    file.setValue(QStringLiteral("sharp_ui"), sharp_ui);
     file.setValue(QStringLiteral("brightness"), brightness);
     file.setValue(QStringLiteral("contrast"), contrast);
     file.setValue(QStringLiteral("saturation"), saturation);
@@ -535,6 +537,7 @@ void PlayerSettings::Publish() const {
     P::hdr_paper = s.hdr_paper;
     P::fxaa = s.fxaa;
     P::smooth_packs = s.smooth_packs;
+    P::sharp_ui = s.sharp_ui;
     P::brightness = s.brightness;
     P::contrast = s.contrast;
     P::saturation = s.saturation;
@@ -1903,6 +1906,11 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 player_changed |= OnOff("##smoothpacks", &p.smooth_packs);
                 Note("A texture pack's textures filtered smoothly, also where the game shows its own with sharp "
                      "pixels.");
+                row("Sharp interface");
+                player_changed |= OnOff("##sharpui", &p.sharp_ui);
+                Note("The game's menus, HUD and text drawn with sharp pixels at the internal resolution, where the game "
+                     "smooths them (it was made for the 3DS's own pixels). A texture pack's interface stays smooth. "
+                     "Off by default.");
                 auto percent = [&](const char* label, const char* id, float& value) {
                     row(label);
                     int v = static_cast<int>(std::lround(value * 100.f));

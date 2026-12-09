@@ -57,6 +57,7 @@ void PlayerSettings::Load(const std::string& path) {
     number("hdr_paper", hdr_paper);
     flag("fxaa", fxaa);
     flag("smooth_packs", smooth_packs);
+    flag("sharp_ui", sharp_ui);
     number("brightness", brightness);
     number("contrast", contrast);
     number("saturation", saturation);
@@ -130,6 +131,7 @@ void PlayerSettings::Save(const std::string& path) const {
     number("hdr_paper", hdr_paper);
     flag("fxaa", fxaa);
     flag("smooth_packs", smooth_packs);
+    flag("sharp_ui", sharp_ui);
     number("brightness", brightness);
     number("contrast", contrast);
     number("saturation", saturation);
@@ -249,6 +251,9 @@ extern "C" int msr_fxaa(void) {
 /// Texture packs' textures filtered smoothly (pica_vk.c, pica_gl.c sampler_for)
 extern "C" int msr_smooth_packs(void) {
     return MSR::Presentation::smooth_packs.load(std::memory_order_relaxed);
+}
+extern "C" int msr_sharp_ui(void) {
+    return MSR::Presentation::sharp_ui.load(std::memory_order_relaxed);
 }
 
 /// The picture's brightness, contrast and saturation (1 = as drawn); 1 when all three are as drawn

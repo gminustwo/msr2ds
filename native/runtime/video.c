@@ -1967,11 +1967,12 @@ static void gpu_quad_view(VkPipeline pl, VkImageView view, uint32_t tw, uint32_t
     vkCmdDraw(cmdbuf, 4, 1, 0, 0);
 }
 /* Samus Returns' compositor: one quad of msr_compose's list, sampling the bottom screen */
+static int quad_sharp;   /* the next quads are sprites or glyphs of the game's atlases, drawn with sharp texels (#106) */
 static void msr_quad(const MsrQuad *q, const Img *bottom, float W, float H) {
     if (q->dst[2] <= 0 || q->dst[3] <= 0) return;
     MsrPush p = { { q->dst[0] / W * 2 - 1, q->dst[1] / H * 2 - 1, (q->dst[0] + q->dst[2]) / W * 2 - 1, (q->dst[1] + q->dst[3]) / H * 2 - 1 },
                   { q->src[0], q->src[1], q->src[2], q->src[3] }, { q->style[0], q->style[1], q->style[2], q->style[3] },
-                  { q->feather, q->circle, q->turn, 0 }, { q->color[0], q->color[1], q->color[2], q->color[3] } };
+                  { q->feather, q->circle, q->turn, quad_sharp }, { q->color[0], q->color[1], q->color[2], q->color[3] } };
     VkDescriptorImageInfo ii = { smp_linear, bottom->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii };
     vk_push(&push_arena, cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, play_msr, 0, 1, &w);
@@ -2835,7 +2836,9 @@ int video_frame(void) {
                 const int a = mf.quads[i].atlas;
                 const Img *atlas = source == 3 && a >= 0 && a < MSR_ATLAS_COUNT ? satlas[a] : NULL;
                 if (source == 3 && !atlas) continue;
+                quad_sharp = source == 3 && msr_sharp_ui();   /* (#106; a texture pack's atlas is already sharp: it is larger) */
                 msr_quad(&mf.quads[i], source == 1 ? sbeams : source == 2 ? smenu : source == 3 ? atlas : sb, W, H);
+                quad_sharp = 0;
             }
         }
         if (!msr_overlay_visible() && now_s() < toast_until && tex_toast.img)   /* layout label, top center (pixel for pixel) */

@@ -457,6 +457,15 @@ extern "C" int msr_gui_font_by_file(uint32_t hash) {
     return -1;
 }
 
+extern "C" int msr_gui_texture(const uint8_t* level0, uint32_t w, uint32_t h, int fmt) {
+    if (load_state.load() != 2) return -1;   // (the GX thread's: the atlases' own bytes do not change once read)
+    for (const Atlas& a : atlases) {
+        if (a.level0.empty() || a.level0_fmt != fmt || a.decoded_w != w || a.decoded_h != h) continue;
+        if (std::memcmp(level0, a.level0.data(), a.level0.size()) == 0) return 1;
+    }
+    return 0;
+}
+
 extern "C" int msr_gui_atlas_by_path(uint32_t hash) {
     for (int i = 0; i < MSR_ATLAS_COUNT; ++i)
         if (!Atlases[i].package && NameHash(Atlases[i].path) == hash) return i;

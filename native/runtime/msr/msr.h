@@ -29,6 +29,7 @@ void msr_state_quick_load(void);
 const char *msr_state_message(void);          /* state.c: "Saved", "Loaded"... once, for the screen */
 int msr_fxaa(void);                           /* FXAA on the game's picture (#51) */
 int msr_smooth_packs(void);                   /* texture packs' textures filtered smoothly (#51) */
+int msr_sharp_ui(void);                       /* the interface's textures with sharp texels (#106) */
 int msr_grade(float *v);                      /* brightness, contrast, saturation into v[0..2] (#25); 0 when all are 1 */
 float msr_bloom(void);                        /* the player's Bloom setting, 1 = the game's glow as drawn */
 int msr_hdr(float *peak, float *paper);       /* HDR on; its brightness in nits (0 = the display's) */
@@ -249,6 +250,9 @@ int msr_gui_glyph(int font, unsigned code, MsrGlyph *glyph);
    (MSR_ATLAS_*); -1 for one not loaded here */
 int msr_gui_font_by_file(uint32_t hash);
 int msr_gui_atlas_by_path(uint32_t hash);
+/* pica_vk.c (the Sharp interface option, #106): whether a texture the game uploads is one of its interface atlases (the
+   HUD's, the menus', the fonts'): 1 or 0, -1 while they are still being read */
+int msr_gui_texture(const uint8_t *level0, uint32_t w, uint32_t h, int fmt);
 /* A sprite a label's text embeds, @[NAME]: its atlas, rectangle and size in its atlas' pixels; 0 if unknown */
 int msr_gui_embedded(const char *name, size_t length, int *atlas, float uv[4], float *w, float *h);
 

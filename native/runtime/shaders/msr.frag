@@ -6,7 +6,8 @@
 //          (0 plain, 1 luma-keyed, 2 solid color, 3 drawn over black, 4 a sprite of the game's HUD atlas, tinted;
 //          5 a sprite or glyph of the game's atlases, alpha-blended and tinted by color; 6 one added, tinted by color)
 //   flags.x: edge feather width, in percent of the quad (low byte); bits 8-11 keep the left, top, right and bottom
-//            sides hard. flags.y: circular mask radius, in percent (0 = none)
+//            sides hard. flags.y: circular mask radius, in percent (0 = none). flags.w bit 0: sharp texels (the
+//            Sharp interface option, #106: a texel's inside one color, its edges smoothed over one screen pixel)
 // Also OpenGL's (present.vert), whose GLSL 3.30 takes const only with a constant initializer.
 #ifndef VARYING
 #define VARYING(n) layout(location = n)
@@ -51,7 +52,16 @@ void main() {
         o = vec4(p.color.rgb, p.color.a * opacity * Feather(local));
         return;
     }
-    vec4 screen = texture(tex, uv);
+    vec2 at = uv;
+    if ((p.flags.w & 1) != 0) {   // sharp-bilinear: within each texel flat, blended only in its last screen pixel
+        vec2 size = vec2(textureSize(tex, 0));
+        vec2 texel = uv * size;
+        vec2 scale = max(1.0 / max(fwidth(texel), vec2(1e-4)), vec2(1.0));   // screen pixels a texel
+        vec2 range = 0.5 - 0.5 / scale;
+        vec2 center = fract(texel) - 0.5;
+        at = (floor(texel) + (center - clamp(center, -range, range)) * scale + 0.5) / size;
+    }
+    vec4 screen = texture(tex, at);
     float alpha = Feather(local) * Circle(local);
     if (mode == 3) {
         // Drawn over black: each pixel keeps the light it adds and hides what is behind it by its brightest channel
