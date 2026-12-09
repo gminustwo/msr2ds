@@ -54,7 +54,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - HUD controls (turn off/on each element & change their size)
 - Texture Pack support
 - Cheats: Infinite energy, infinite missiles and bombs, unlimited Aeion, damage taken and dealt multipliers
-- Save states (experimental)
+- Save states (experimental): a state keeps the game's saves with it, so loading one never mixes old progress with newer saves
 - Bloom toggle
 - Camera zoom (try this out. It's fun)
 - Nintendo controller layout is off by default. A is accept, B is back in menus but A is jump in gameplay. This is configurable
@@ -62,6 +62,8 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Steamdeck preset mode to get 60fps performance
 - Skip the launcher (off by default): straight into the game, with Quit to the launcher in the game's menu
 - Dual-screen handhelds such as the AYN Thor: the bottom screen on the second display (off by default; Android, and Linux in gamescope)
+- Touch controls on phones (Android): a circle pad and buttons on the screen, shown when you touch it
+- Sharp interface (off by default): the game's menus, HUD and text with sharp pixels at high resolutions
 - Discord Rich Presence: your Discord profile shows the area you're in and the Metroids left (on by default; a switch on the Game tab turns it off)
 - Bug reports from the REPORT tab (in the launcher and in the game's menu), sent to Issues with the log of the session you choose
 
@@ -192,17 +194,22 @@ The emulator-based 1.x is still on the releases page, and its code is on the
 The app is `msr2ds-<version>-android-arm64.apk` on the
 [releases page](../../releases/latest) (its source is in `native/android`, see
 [Android app](#android-app)). It needs Android 10 or newer on a 64-bit ARM
-device with Vulkan 1.1 or newer, and a controller or keyboard: there are no
-touch controls. The app can't build the native code itself, so a PC builds it
-for the app:
+device with Vulkan 1.1 or newer. A controller or keyboard plays best; on a phone,
+touch controls show in play once you touch the screen (HUD tab, **Touch
+controls**: Auto, On or Off). The app can't build the native code itself, so a
+PC builds it for the app:
 
 1. In the launcher on a PC, with your game file chosen: Game tab, **Build for
    Android** (a few minutes). It goes into the PC's `user/msr/recomp-android`.
 2. Install the APK (allow your browser or file manager to install apps when
    Android asks) and start it once, so it makes its folder.
-3. Connect the device to the PC over USB and open its storage. In
-   `Android/data/io.github.gminustwo.msrnative/files/user`, put your game file,
-   and copy the PC's `user/msr/recomp-android` folder into `user/msr` there.
+3. Copy your game file and the PC's `user/msr/recomp-android` folder (into
+   `user/msr`) to the app's user folder. On the device: the launcher's Game tab,
+   **Open the user folder in Files**, opens it in Android's Files app (it is also
+   among the Files app's places as **msr2ds**, beside Downloads and the SD card),
+   where you copy files in from Downloads or an SD card. From a PC over USB:
+   `Android/data/io.github.gminustwo.msrnative/files/user` (some phones keep that
+   folder from file managers on the device itself).
 4. Start the app: the launcher finds both. Play.
 
 The Back button opens the game's menu. Saves and settings are in the same user
@@ -372,7 +379,9 @@ same `settings.ini`; LB and RB switch tabs.
   defaults** brings those back); **Stereoscopic 3D** (below), with its 3D depth
   and Swap eyes; **Anti-aliasing (FXAA)**;
   **Smooth texture packs** (a pack's textures filtered smoothly, also where the
-  game shows its own with sharp pixels); brightness, contrast and saturation
+  game shows its own with sharp pixels); **Sharp interface** (off by default: the
+  game's menus, HUD and text drawn with sharp pixels at the internal resolution,
+  where the game smooths them; a texture pack's interface stays smooth); brightness, contrast and saturation
   (50-150%); internal resolution (Match
   window, or 1x-10x: 9x is 2160p, 4K); anisotropic filtering (off, 2x-16x);
   upscaling (FSR 1, or Linear: lighter for older graphics on a large screen);
@@ -440,7 +449,9 @@ same `settings.ini`; LB and RB switch tabs.
   panel size; **Fit the pause screen to the window** (on by default: the pause
   screen fills the window; its bars and background reach the edges, its
   buttons, text and columns keep their shape, and the map fills its width,
-  showing more of the area); title menu background.
+  showing more of the area); title menu background; **Touch controls** (Auto,
+  the default: shown in play once you touch the screen, hidden when a controller
+  or the keyboard is used; On; Off).
 - **Controls:** every 3DS control with its key and controller button: select one
   and press the new key or button (Esc cancels). See [Controls](#controls).
 - **Mods:** game mods (see [Game mods and Randovania](#game-mods-and-randovania)).
@@ -476,7 +487,10 @@ from a 3DS.
 
 **Quick save and quick load** (F5 and F8, or the in-game Game tab) keep one state
 in `states/native-quick.state`. A state made with another game file or other game
-mods is refused.
+mods is refused. A state keeps the game's saves with it: loading it puts them back
+as they were when you made it, so the game's progress and its saves always match.
+The saves it replaces go to `msr/save-backups` first (the newest 10 such backups
+are kept).
 
 ## Extras
 
