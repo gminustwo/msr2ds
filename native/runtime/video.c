@@ -2460,6 +2460,8 @@ int video_frame(void) {
         if (e.type == SDL_MOUSEMOTION) { e.motion.x = stereo_window_x(e.motion.x, ww); e.motion.y = stereo_window_y(e.motion.y, wh); }   /* stereo: in one eye's window */
         else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { e.button.x = stereo_window_x(e.button.x, ww); e.button.y = stereo_window_y(e.button.y, wh); }
         if (msr_overlay_event(&e, msx, msy)) continue;
+        if (msr_touch_controls_event(&e, ww, wh)) continue;   /* the on-screen touch controls (#110) */
+        if ((e.type == SDL_CONTROLLERBUTTONDOWN && !g_input_none) || (e.type == SDL_KEYDOWN && !e.key.repeat)) msr_touch_controls_other_input();
         switch (e.type) {
         case SDL_QUIT: return 0;
         case SDL_CONTROLLERDEVICEADDED: case SDL_JOYDEVICEADDED: if (!g_input_none) pad_open(e.cdevice.which); break;
@@ -2593,6 +2595,7 @@ int video_frame(void) {
     stage_set(STAGE_MAIN, "reading the screens (the bottom screen's read-back)");
     if (opt_layout == L_AUTO) auto_update(now_s(), bottom_click);
     mouse_frame(rt);
+    msr_touch_controls_frame(msr_world_in_play(), msr_overlay_visible());   /* (#110: shown in play) */
     {   /* touch navigation: the left stick steps or glides; the game's input comes back once nothing is held */
         float sx = 0, sy = 0;
         if (gc) { sx = pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f; sy = -pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f; }

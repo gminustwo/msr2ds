@@ -32,6 +32,7 @@ static unsigned char raw_held[12];           /* each held raw joystick button's 
 static int rstick_dpad;                      /* the option: the right stick is the D-pad, the pad's D-pad the circle pad */
 static uint32_t rstick_bits;                 /* the D-pad direction the right stick holds */
 static int pad_x, pad_y;                     /* gamepad stick, -32768..32767 */
+static uint32_t touch_btn; static int touch_sx, touch_sy;   /* the on-screen touch controls (msr/touch_controls.cpp, #110) */
 static int mouse_fire, mouse_aim;            /* the mouse in play (video.c): Y, and L with the circle pad toward aim_x/y */
 static float aim_x, aim_y;
 
@@ -274,6 +275,12 @@ void input_pad_stick(int x, int y) { pthread_mutex_lock(&I); pad_x = x; pad_y = 
 void input_mouse(int fire, int aim, float x, float y) {
     pthread_mutex_lock(&I); mouse_fire = fire; mouse_aim = aim; aim_x = x; aim_y = y; pthread_mutex_unlock(&I);
 }
+void input_touch_controls(uint32_t buttons, int x, int y) {
+    static int tr = -1; if (tr < 0) tr = getenv("PWR_INPUT_TRACE") != NULL;
+    if (tr) fprintf(stderr, "input: touch controls %04x, circle pad %d,%d\n", (unsigned)buttons, x, y);
+    pthread_mutex_lock(&I); touch_btn = buttons; touch_sx = x; touch_sy = y; pthread_mutex_unlock(&I);
+}
+uint32_t input_control_bit(int c) { return c >= 0 && c < C_COUNT ? ctrl_bit[c] : 0; }
 void input_touch(int down, int x, int y) {
     static int tr = -1; if (tr < 0) tr = getenv("PWR_INPUT_TRACE") != NULL;
     if (tr) fprintf(stderr, "input: touch %s %d,%d\n", down ? "down" : "up", x, y);
@@ -286,16 +293,16 @@ void input_touch(int down, int x, int y) {
 void input_release_all(void) {
     pthread_mutex_lock(&I); keys = pad_keys = 0; stick_l = stick_r = stick_u = stick_d = 0; pad_cl = pad_cr = pad_cu = pad_cd = 0;
     memset(pad_held, 0, sizeof pad_held); memset(raw_held, 0, sizeof raw_held); memset(trigger_held, 0, sizeof trigger_held); rstick_bits = 0;
-    pad_x = pad_y = 0; touch_down = 0;
+    pad_x = pad_y = 0; touch_down = 0; touch_btn = 0; touch_sx = touch_sy = 0;
     mouse_fire = mouse_aim = 0; pthread_mutex_unlock(&I);
 }
 int input_stick_active(void) {
     pthread_mutex_lock(&I); int a = stick_l || stick_r || stick_u || stick_d || pad_cl || pad_cr || pad_cu || pad_cd ||
-                                    abs(pad_x) > 6000 || abs(pad_y) > 6000; pthread_mutex_unlock(&I);
+                                    abs(pad_x) > 6000 || abs(pad_y) > 6000 || abs(touch_sx) > 6000 || abs(touch_sy) > 6000; pthread_mutex_unlock(&I);
     return a;
 }
 static uint32_t mouse_buttons(void) { return (mouse_fire ? B_Y : 0) | (mouse_aim ? B_L : 0); }
-uint32_t input_buttons(void) { pthread_mutex_lock(&I); uint32_t b = keys | pad_keys | rstick_bits | mouse_buttons(); pthread_mutex_unlock(&I); return b; }
+uint32_t input_buttons(void) { pthread_mutex_lock(&I); uint32_t b = keys | pad_keys | rstick_bits | mouse_buttons() | touch_btn; pthread_mutex_unlock(&I); return b; }
 
 /* PWR_TEST_TOUCH=<s>:<x>:<y>,...: a test finger on the touch screen (its pixels) from that run time on, going in a
    straight line to the next point, and <s>:- lifting it, e.g. "22:75:228,22.5:140:120,22.8:-" (tests of the touch
@@ -346,8 +353,9 @@ void input_update(void) {
     }
     int cx = dx * CIRCLE_MAX, cy = dy * CIRCLE_MAX;
     if (!cx && !cy) { cx = ax; cy = ay; }
+    if (!cx && !cy && (touch_sx || touch_sy)) { cx = touch_sx * CIRCLE_MAX / 32767; cy = touch_sy * CIRCLE_MAX / 32767; }   /* the touch controls' circle pad */
     if (mouse_aim) { cx = (int)lrintf(aim_x * CIRCLE_MAX); cy = (int)lrintf(aim_y * CIRCLE_MAX); }
-    uint32_t btn = keys | pad_keys | rstick_bits | mouse_buttons();
+    uint32_t btn = keys | pad_keys | rstick_bits | mouse_buttons() | touch_btn;
     /* A Teleport Station's area map (#69; 2026-11-22, the user: "the mouse does work but the wasd keys do not work on
        that"): the game chooses the station with the D-pad's Left and Right only, its circle pad moving the map, while
        the world map before it takes either. There the circle pad's digital Left and Right (WASD, the arrows, a pad's

@@ -30,6 +30,15 @@ const char *msr_state_message(void);          /* state.c: "Saved", "Loaded"... o
 int msr_fxaa(void);                           /* FXAA on the game's picture (#51) */
 int msr_smooth_packs(void);                   /* texture packs' textures filtered smoothly (#51) */
 int msr_sharp_ui(void);                       /* the interface's textures with sharp texels (#106) */
+int msr_settings_touch_controls(void);        /* the on-screen touch controls (#110): 0 off, 1 auto, 2 on */
+/* the on-screen touch controls (touch_controls.cpp, #110) */
+union SDL_Event;
+typedef struct { float x, y, r, knob_x, knob_y; int held, kind; char label[8]; } MsrTouchControl;   /* kind: 0 button, 1-4 D-pad up/down/left/right, 5 circle pad */
+int msr_touch_controls_event(const union SDL_Event *e, int window_w, int window_h);   /* 1: theirs */
+void msr_touch_controls_frame(int in_play, int menu_open);
+void msr_touch_controls_other_input(void);   /* a pad or the keyboard was used (Auto hides them) */
+int msr_touch_controls_layout(MsrTouchControl *out, int max);
+void msr_overlay_toggle(void);
 int msr_grade(float *v);                      /* brightness, contrast, saturation into v[0..2] (#25); 0 when all are 1 */
 float msr_bloom(void);                        /* the player's Bloom setting, 1 = the game's glow as drawn */
 int msr_hdr(float *peak, float *paper);       /* HDR on; its brightness in nits (0 = the display's) */

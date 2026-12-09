@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <span>
 #include <utility>
@@ -27,6 +28,12 @@
 #include "msr/frame_rate.h"
 #include "msr/overlay.h"
 #include "msr/presentation.h"
+#ifdef MSR_NATIVE
+extern "C" {   // native/runtime/msr/touch_controls.cpp (msr.h's, which this file does not include)
+typedef struct { float x, y, r, knob_x, knob_y; int held, kind; char label[8]; } MsrTouchControl;
+int msr_touch_controls_layout(MsrTouchControl* out, int max);
+}
+#endif
 
 namespace MSR {
 namespace {
@@ -412,6 +419,7 @@ void PlayerSettings::Load(const QString& path) {
     hud_scale = file.value(QStringLiteral("hud_scale"), hud_scale).toFloat();
     hud_opacity = file.value(QStringLiteral("hud_opacity"), hud_opacity).toFloat();
     show_minimap = file.value(QStringLiteral("show_minimap"), show_minimap).toBool();
+    touch_controls = std::clamp(file.value(QStringLiteral("touch_controls"), touch_controls).toInt(), 0, 2);
     minimap_size = file.value(QStringLiteral("minimap_size"), minimap_size).toFloat();
     minimap_opacity = file.value(QStringLiteral("minimap_opacity"), minimap_opacity).toFloat();
     minimap_brightness = file.value(QStringLiteral("minimap_brightness"), minimap_brightness).toFloat();
@@ -460,6 +468,7 @@ void PlayerSettings::Save(const QString& path) const {
     file.setValue(QStringLiteral("hud_scale"), hud_scale);
     file.setValue(QStringLiteral("hud_opacity"), hud_opacity);
     file.setValue(QStringLiteral("show_minimap"), show_minimap);
+    file.setValue(QStringLiteral("touch_controls"), touch_controls);
     file.setValue(QStringLiteral("minimap_size"), minimap_size);
     file.setValue(QStringLiteral("minimap_opacity"), minimap_opacity);
     file.setValue(QStringLiteral("minimap_brightness"), minimap_brightness);
@@ -879,6 +888,7 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
     }
     if (!show) {
         DrawControlHints(static_cast<float>(width), static_cast<float>(height));
+        DrawTouchControls(static_cast<float>(width), static_cast<float>(height));
     }
     if (GetPlayerSettings().show_fps && !launching) {
         DrawFps(scale, static_cast<float>(width));
@@ -918,6 +928,56 @@ void Overlay::DrawHint(float scale, float width, float height) {
     draw->AddText(ImGui::GetFont(), size, pos, IM_COL32(220, 240, 255, static_cast<int>(255 * alpha)),
                   label);
     (void)width;
+}
+
+void Overlay::DrawTouchControls(float width, float height) {
+#ifdef MSR_NATIVE
+    // The on-screen touch controls (#110), in the HUD's colors: dark glass, the cyan rim, lit while held
+    MsrTouchControl c[24];
+    const int n = msr_touch_controls_layout(c, 24);
+    if (n <= 0) return;
+    auto* draw = ImGui::GetForegroundDrawList();
+    const float line = std::max(1.5f, height / 540.f);
+    const ImU32 fill = IM_COL32(4, 14, 22, 110), lit = IM_COL32(70, 180, 255, 150), rim = IM_COL32(120, 210, 255, 170),
+                ink = IM_COL32(220, 240, 255, 225);
+    for (int i = 0; i < n; ++i) {
+        const MsrTouchControl& t = c[i];
+        const ImVec2 at{t.x * width, t.y * height};
+        const float r = t.r * height;
+        if (t.kind == 5) {   // the circle pad: its ring, and the knob where the thumb is (within the ring)
+            draw->AddCircleFilled(at, r, IM_COL32(4, 14, 22, 70), 48);
+            draw->AddCircle(at, r, rim, 48, line);
+            float kx = t.knob_x * width - at.x, ky = t.knob_y * height - at.y;
+            const float d = std::sqrt(kx * kx + ky * ky);
+            if (d > r) { kx *= r / d; ky *= r / d; }
+            const ImVec2 knob{at.x + kx, at.y + ky};
+            draw->AddCircleFilled(knob, r * .42f, t.held ? lit : fill, 32);
+            draw->AddCircle(knob, r * .42f, rim, 32, line);
+            continue;
+        }
+        draw->AddCircleFilled(at, r, t.held ? lit : fill, 32);
+        draw->AddCircle(at, r, rim, 32, line);
+        if (t.kind >= 1 && t.kind <= 4) {   // the D-pad's arrows
+            const float a = r * .45f;
+            const ImVec2 up[3] = {{at.x, at.y - a}, {at.x - a, at.y + a * .6f}, {at.x + a, at.y + a * .6f}};
+            ImVec2 p[3];
+            for (int k = 0; k < 3; ++k) {
+                const float dx = up[k].x - at.x, dy = up[k].y - at.y;
+                // 1 up, 2 down, 3 left, 4 right
+                p[k] = t.kind == 1 ? ImVec2{at.x + dx, at.y + dy} : t.kind == 2 ? ImVec2{at.x - dx, at.y - dy}
+                     : t.kind == 3 ? ImVec2{at.x + dy, at.y - dx} : ImVec2{at.x - dy, at.y + dx};
+            }
+            draw->AddTriangleFilled(p[0], p[1], p[2], ink);
+            continue;
+        }
+        const float size = std::strlen(t.label) <= 1 ? r * 1.1f : r * .62f;
+        const ImVec2 text = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.f, t.label);
+        draw->AddText(ImGui::GetFont(), size, {at.x - text.x / 2.f, at.y - text.y / 2.f}, ink, t.label);
+    }
+#else
+    (void)width;
+    (void)height;
+#endif
 }
 
 void Overlay::DrawControlHints(float width, float height) {
@@ -2073,6 +2133,18 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             player_changed |= ImGui::SliderFloat("##hudopacity", &p.hud_opacity, .3f, 1.f, "%.2f");
             row("Map");
             player_changed |= OnOff("##map", &p.show_minimap);
+#ifdef MSR_NATIVE
+            {   // the on-screen touch controls (#110: phones without a pad)
+                static constexpr std::array<const char*, 3> TouchNames{"Off", "Auto", "On"};
+                ImGui::EndDisabled();
+                row("Touch controls");
+                player_changed |= ImGui::Combo("##touchcontrols", &p.touch_controls, TouchNames.data(),
+                                               static_cast<int>(TouchNames.size()));
+                Note("A circle pad and buttons on the screen in play. Auto shows them once you touch the screen and "
+                     "hides them when a controller or the keyboard is used.");
+                ImGui::BeginDisabled(original);
+            }
+#endif
             row("Map size");
             player_changed |= ImGui::SliderFloat("##mapsize", &p.minimap_size, .6f, 1.8f, "%.2f");
             row("Map opacity");
