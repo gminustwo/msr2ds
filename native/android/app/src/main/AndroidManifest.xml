@@ -40,6 +40,18 @@
             </intent-filter>
         </activity>
 
+        <!-- the user folder in the system's Files app and file pickers (#109: phones keep Android/data from other apps) -->
+        <provider
+            android:name=".UserFolderProvider"
+            android:authorities="io.github.gminustwo.msrnative.user"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
         <activity
             android:name=".RelaunchActivity"
             android:process=":relaunch"
