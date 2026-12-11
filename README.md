@@ -24,8 +24,9 @@ and nothing from the game is in this repository. Windows, macOS, Linux (x86-64
 and ARM64) and Android downloads are on the
 [releases page](https://github.com/gminustwo/msr2ds/releases).
 
-Chat and news: the project's Discord server, https://discord.gg/u5SzfU66ZJ (bug reports and feature requests go on
-[Issues](https://github.com/gminustwo/msr2ds/issues)).
+Chat and news: the project's Discord server, https://discord.gg/u5SzfU66ZJ (bug reports go on
+[Issues](https://github.com/gminustwo/msr2ds/issues), feature requests on
+[Discussions](https://github.com/gminustwo/msr2ds/discussions/categories/feature-requests)).
 
 One 16:9 screen in the style of *Metroid Dread*. Energy and missiles sit at the
 upper left with the Aeion gauge and the beam slots (the usual beam, Ice and
@@ -654,8 +655,8 @@ log first (as a gist), then the issue that links it. Nothing is sent without the
 screenshots or a clip on the issue's page afterwards.
 
 You can also open an issue on the [Issues](https://github.com/gminustwo/msr2ds/issues/new/choose) page
-and pick **Bug report** (or **Feature request** for an idea): the form asks for what helps. Please
-check the open issues first, and report one problem per issue. What to have at hand:
+and pick **Bug report**: the form asks for what helps. Please check the open issues first, and
+report one problem per issue. What to have at hand:
 
 - **The version**: at the bottom of the launcher's Game tab, e.g. "msr-native 2.2.0". Newer
   versions may already fix it: the Game tab offers updates.
@@ -683,6 +684,10 @@ check the open issues first, and report one problem per issue. What to have at h
 
 A quick save (F5) from just before the problem can help too. It only loads with the same game
 file and game mods: mention that you have one, and we'll ask for it if needed.
+
+Ideas and feature requests go on
+[Discussions > Feature Requests](https://github.com/gminustwo/msr2ds/discussions/categories/feature-requests)
+instead, where others can upvote them; if someone asked already, upvote theirs.
 
 ## How it works
 
