@@ -370,6 +370,11 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   The workers also work out the legacy hash (from a copy of the texture; the game's texture shows meanwhile) and
   prepare each replacement's upload: its staging buffer and image (`pica_vk.c` stage_make), so the GX thread only
   records the copy and the mipmaps. `PWR_TEXPACK_SYNC=1` does both on the GX thread, as before (A/B).
+- Textures stay within the GPU's memory (2026-12-12, #123, `tex_budget.c`): until then every one drawn since the start was
+  kept, with its replacement (5.4 GB after two hours with an HD pack on a GPU with 2 GB). Once a second, past nine tenths
+  of what the driver lets the program have, the ones drawn longest ago (10 s at least) are let go, two a batch, and made
+  again when drawn again; graphics built into the processor get a fifth of the computer's memory for textures at most.
+  The log's "textures:" line has the numbers; `PWR_TEX_LIMIT_MB=<n>` sets the most in megabytes (tests).
 - Game mods (`msr/mods.cpp`, `msr/layered_fs.cpp`): the launcher's Mods list (`<user>/mods/game`, `settings.ini`
   `[game_mods]`, read and written as QSettings does by `msr/ini.cpp`) and the Textures list. The game parses its
   RomFS image itself, so with mods the image is rebuilt as the emulator's LayeredFS does: each mod's `romfs/` replaces

@@ -31,6 +31,7 @@
 #include "msr/msr.h"
 #include "recomp_saves/recomp_saves_c.h"
 #include "vk_diag.h"
+#include "tex_budget.h"
 #include <SDL_filesystem.h>
 #include <SDL_messagebox.h>
 #include <math.h>
@@ -726,7 +727,7 @@ static void cpu_name(char *out, size_t n) {
     size_t len = strlen(out); while (len && out[len - 1] == ' ') out[--len] = 0;   /* Windows pads it */
     if (!out[0]) snprintf(out, n, "an unknown processor");
 }
-static double memory_gb(void) {
+double memory_gb(void) {   /* the computer's (tex_budget.c too) */
 #ifdef _WIN32
     MEMORYSTATUSEX m; memset(&m, 0, sizeof m); m.dwLength = sizeof m;
     return GlobalMemoryStatusEx(&m) ? (double)m.ullTotalPhys / 1073741824.0 : 0;
@@ -1261,6 +1262,8 @@ int main(int argc, char **argv) {
                 if (video_gpu_memory(&used, &budget, &size))
                     fprintf(stderr, "native: graphics memory: this program %llu MB of the GPU's %llu MB (the driver's budget for it %llu MB)\n",
                             (unsigned long long)(used >> 20), (unsigned long long)(size >> 20), (unsigned long long)(budget >> 20));
+                if (g_tex_held) fprintf(stderr, "native: textures: %u held (%llu MB), %u of them replaced by a pack; let go so far %u (%llu MB)\n", g_tex_held,
+                                        (unsigned long long)(g_tex_held_bytes >> 20), g_tex_packed, g_tex_dropped, (unsigned long long)(g_tex_dropped_bytes >> 20));
             }
             fflush(stderr);   /* the block, in one write (log_buffered) */
             block_t0 = t; block_swaps = g_gsp_top_swaps; block_max_ms = 0; memset(block_over, 0, sizeof block_over);

@@ -74,6 +74,8 @@ const char *video_end_reason(void);                            /* ...picture cou
 const char *video_gpu_name(void);       /* the Vulkan device's name ("" with OpenGL) */
 int  video_gpu_memory(uint64_t *used, uint64_t *budget, uint64_t *size);   /* the GPU's memory in bytes: this program's
                                                                   use, the driver's budget, the heaps (0: not known) */
+int  video_gpu_shape(uint64_t *heap);   /* 1 graphics built into the processor, 0 a card (*heap: its memory), -1 not known */
+double memory_gb(void);                 /* main.c: the computer's memory */
 int  video_stereo(void);                                       /* stereoscopic 3D shown now (both eyes): its mode, else 0 */
 void video_shutdown(void);
 #ifdef MSR_DRM_LEASE
