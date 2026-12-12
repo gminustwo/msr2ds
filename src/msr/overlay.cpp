@@ -335,6 +335,38 @@ void Label(const char* text, float column) {
 }
 
 /// Explanatory text, dimmed and wrapped to the width available.
+// A finger drawn up or down over the page scrolls it (#110, #114: on a phone the rows below the fold could only be reached
+// by the scrollbar, a few pixels wide there). What the finger came down on is let go of, so that a row dragged is not
+// pressed; a slider and the scrollbar keep it. Called inside the page, each frame.
+void DragScroll(bool touch, float scale) {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    static ImGuiWindow* window = nullptr;   // what it scrolls: a mod list of its own, else the page
+    static bool scrolling = false;
+    if (!g.IO.MouseDown[0] || !touch) {
+        window = nullptr;
+        scrolling = false;
+        return;
+    }
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        window = g.HoveredWindow;
+        while (window && window->ScrollMax.y <= 0.f) window = (window->Flags & ImGuiWindowFlags_ChildWindow) ? window->ParentWindow : nullptr;
+    }
+    if (!window) return;
+    if (!scrolling) {
+        const float dx = g.IO.MousePos.x - g.IO.MouseClickedPos[0].x, dy = g.IO.MousePos.y - g.IO.MouseClickedPos[0].y;
+        // (on nothing, the press holds the window itself, which claims every key as a slider does its arrows)
+        const bool held = g.ActiveId && !(g.ActiveIdWindow && g.ActiveId == g.ActiveIdWindow->MoveId) && !g.MovingWindow;
+        const bool slider = held && (g.ActiveIdUsingNavDirMask & (1 << ImGuiDir_Left)) != 0;
+        if (slider || std::abs(dy) < 10.f * scale || std::abs(dy) < std::abs(dx)) return;
+        if (g.ActiveId && g.ActiveId == ImGui::GetWindowScrollbarID(window, ImGuiAxis_Y)) return;
+        scrolling = true;
+        ImGui::SetScrollY(window, window->Scroll.y - dy);
+    } else {
+        ImGui::SetScrollY(window, window->Scroll.y - g.IO.MouseDelta.y);
+    }
+    if (g.ActiveId) ImGui::ClearActiveID();
+}
+
 void Note(const char* text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%s", text);
@@ -1567,7 +1599,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         if (fresh && !appearing) ImGui::SetScrollY(0.f);   // (one scrolling region for every page: from its top)
         return true;
     };
-    const auto end_tab_item = [] { ImGui::EndChild(); };
+    const auto end_tab_item = [scale, touch = touch_pointer.load()] {
+        DragScroll(touch, scale);
+        ImGui::EndChild();
+    };
 
     // msr-native's 3DS mode (PlayerSettings::original_3ds): in the launcher its setting, in the game what the game
     // started with (Presentation::original). The Display and HUD tabs' rows that it sets wait while it is on.
@@ -2241,7 +2276,12 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     }
     const std::string help = ButtonGlyphs::Keys(l.active ? "{Choose} choose     {Tabs} tabs"
                                                          : "{Choose} choose     {Back} back     {Tabs} tabs     {Close} close");
-    ImGui::TextDisabled("%s", help.c_str());
+#ifdef __ANDROID__
+    const char* const touch_help = l.active ? "Tap a tab or a row, drag to scroll" : "Tap a tab or a row, drag to scroll, Back closes";
+#else
+    const char* const touch_help = "Tap a tab or a row, drag to scroll";
+#endif
+    ImGui::TextDisabled("%s", touch_pointer.load() ? touch_help : help.c_str());
     ImGui::End();
     ImGui::PopStyleVar();
 

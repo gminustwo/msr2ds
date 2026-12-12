@@ -465,6 +465,7 @@ public:
     void Key(int key, bool down);
     void Analog(int key, bool down, float value);
     void MousePosition(float x, float y);
+    void PointerIsTouch(bool touch) { touch_pointer = touch; }   ///< the pointer's events come from a finger now
     void MouseButton(int button, bool down);
     void MouseWheel(float delta);
     /// Typed text (UTF-8), for the text fields (the launcher's game file, its REPORT tab).
@@ -529,6 +530,7 @@ private:
     void EmulatorChanged();
 
     std::atomic<bool> visible{false};
+    std::atomic<bool> touch_pointer{false};
     std::atomic<bool> typing{false};   ///< ImGui wanted text input in the last frame (Typing)
     std::atomic<bool> launcher_active{false};
     std::atomic<double> hint_started{-1.0};
