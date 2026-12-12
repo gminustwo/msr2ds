@@ -51,4 +51,10 @@ const std::string& Booted();
 /// Opens a folder in the file manager.
 void OpenFolder(const std::string& path);
 
+/// The first folder at or below `path` that this program is not allowed to list, and why ("" for none). On Android a
+/// folder another app, or a PC, copied into the user folder belongs to that app (#76): its name shows, and nothing in it.
+std::string Unreadable(const std::string& path, std::string* why = nullptr);
+/// What to do about one, for the menus.
+const char* UnreadableAdvice();
+
 } // namespace NativeMods

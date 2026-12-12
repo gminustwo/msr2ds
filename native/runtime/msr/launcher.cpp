@@ -1774,6 +1774,12 @@ void ChooseSaves() {
                   "Android/data/io.github.gminustwo.msrnative/files/user, then Find saves again."
                 : "No Samus Returns saves were found in " + chosen + ". Choose a Checkpoint or JKSM backup "
                   "of the game, or the folder of a 3DS emulator (Citra, Lime3DS, Azahar) that has played it.";
+            std::string why;   // a folder it may not look into (#76): perhaps where they are
+            if (const std::string folder = NativeMods::Unreadable(chosen, &why); !folder.empty()) {
+                std::fprintf(stderr, "launcher: saves: %s could not be read: %s\n", folder.c_str(), why.c_str());
+                S.saves_note = "No saves were found, but there is a folder that could not be read: " +
+                               Utf8(FromUtf8(folder.c_str()).lexically_relative(FromUtf8(chosen))) + ". " + NativeMods::UnreadableAdvice();
+            }
             return;
         }
         const FoundSave& save = found.front();

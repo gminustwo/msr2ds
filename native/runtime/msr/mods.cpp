@@ -20,7 +20,9 @@
 #include <shellapi.h>
 #else
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 extern char** environ;
 #endif
 
@@ -136,6 +138,50 @@ int CountFiles(const fs::path& root, const std::vector<std::string>& extensions 
     }
     return files;
 }
+
+} // namespace
+
+std::string Unreadable(const std::string& path, std::string* why) {
+    std::vector<fs::path> folders{P(path)};
+    for (int looked = 0; !folders.empty() && looked < 5000; ++looked) {
+        const fs::path folder = folders.back();
+        folders.pop_back();
+        std::error_code e;
+        fs::directory_iterator it(folder, e);
+        if (e) {
+            if (e == std::errc::no_such_file_or_directory || e == std::errc::not_a_directory) continue;
+            if (why) {
+                *why = e.message();
+#ifndef _WIN32
+                struct stat st{};
+                char text[96];
+                if (!stat(folder.c_str(), &st)) {
+                    std::snprintf(text, sizeof text, " (owner %u, mode %03o; this program is %u)", static_cast<unsigned>(st.st_uid),
+                                  static_cast<unsigned>(st.st_mode & 0777), static_cast<unsigned>(getuid()));
+                    *why += text;
+                }
+#endif
+            }
+            return S(folder);
+        }
+        for (const fs::directory_iterator end; !e && it != end; it.increment(e)) {
+            std::error_code e2;
+            if (it->is_directory(e2) && !it->is_symlink(e2)) folders.push_back(it->path());
+        }
+    }
+    return {};
+}
+
+const char* UnreadableAdvice() {
+#ifdef __ANDROID__
+    return "Android doesn't let msr-native read it, because another app or a PC copied it in. Delete it the same way, then "
+           "copy it in again with Open the user folder in Files (GAME tab).";
+#else
+    return "msr-native isn't allowed to read it: check the folder's permissions.";
+#endif
+}
+
+namespace {
 
 const char* const ModEntries[] = {"romfs", "romfs_ext", "exefs", "code.bin", "code.ips", "code.bps",
                                   "exheader.bin", "banner.bnr", "icon.bin"};
@@ -295,7 +341,10 @@ std::vector<GameMod> GameMods() {
 }
 
 std::string Describe(const GameMod& mod) {
-    if (mod.path.empty()) return "no mod files found: a mod has romfs, exefs or a code patch";
+    if (mod.path.empty()) {
+        if (!Unreadable(GameModFolder() + mod.name).empty()) return UnreadableAdvice();
+        return "no mod files found: a mod has romfs, exefs or a code patch";
+    }
     const fs::path folder = P(mod.path);
     const auto has = [&](const char* file) { return Exists(folder / file) || Exists(folder / "exefs" / file); };
     std::vector<std::string> parts;
@@ -373,6 +422,7 @@ std::vector<TexturePack> TexturePacks() {
 
 std::string Describe(const TexturePack& pack) {
     const int textures = CountTextures(pack.path);
+    if (textures == 0 && !Unreadable(pack.path).empty()) return UnreadableAdvice();
     std::string text = textures == 0 ? "no textures found" : Count(textures, "texture", "textures");
     if (pack.built_in) text += ", included with the game";
     fs::path config = P(pack.path) / "pack.json";

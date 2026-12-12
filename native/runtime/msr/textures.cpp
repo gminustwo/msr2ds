@@ -552,6 +552,10 @@ extern "C" int msr_textures_add_pack(const char* dir) {
         std::fprintf(stderr, "msr: texture pack %s took none: %zu entries looked at, %zu unreadable, %zu other PNGs%s%s%s\n",
                      Utf8(root).c_str(), entries, unreadable, other_png, other_png ? " (such as " : "",
                      other_example.c_str(), other_png ? "; a pack's are named tex1_<w>x<h>_<hash>_<format>.png)" : "");
+    // a folder that may not be listed is passed over above without a word: on Android, one another app copied in (#76)
+    std::string why;
+    if (const std::string folder = NativeMods::Unreadable(dir, &why); !folder.empty())
+        std::fprintf(stderr, "msr: texture pack: %s could not be read: %s. %s\n", folder.c_str(), why.c_str(), NativeMods::UnreadableAdvice());
     return 0;
 }
 
