@@ -31,6 +31,7 @@
 #include "vk_rp.h"
 #include "vk_wait.h"
 #include "vk_diag.h"
+#include "tex_budget.h"
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
@@ -349,6 +350,8 @@ static void to_general(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspec
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img, .subresourceRange = { aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1 } };
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
 }
+static double tex_now;   /* this batch's start (ms): when the textures it draws with were last used */
+static void tex_trim(void);
 static void begin_batch(void) {
     if (recording) return;
     vbuf.used = ibuf.used = ubuf.used = lbuf.used = upbuf.used = dlbuf.used = abuf.used = pbuf.used = 0;
@@ -362,7 +365,8 @@ static void begin_batch(void) {
     st_valid = 0;
     recording = 1; batch_no++;
     vk_mark(cb_up, VKM_UPLOAD, batch_no); vk_mark(cb_draw, VKM_BATCH, batch_no);   /* (vk_diag.h) */
-    memset(&bs, 0, sizeof bs); bs.t0 = now_ms(); bs.draws0 = g_vk_draws; bs.passes0 = g_vk_passes;
+    memset(&bs, 0, sizeof bs); bs.t0 = tex_now = now_ms(); bs.draws0 = g_vk_draws; bs.passes0 = g_vk_passes;
+    tex_trim();
 }
 
 /* ---------------- render targets ---------------- */
@@ -717,6 +721,7 @@ static void set_next(void) {
 /* ---------------- textures ---------------- */
 typedef struct { uint32_t addr, w, h; int fmt, levels; Img im; uint64_t hash; uint32_t hgen, checked_list, used_batch, last_batch;
                  uint64_t rep_key; Img rep; int rep_extra; int find_pending; unsigned dump_gen;
+                 double last_ms; uint64_t rep_bytes;   /* when it was last drawn with (tex_trim); the replacement's size */
                  int glyph_sheet; unsigned glyph_ver; int gui; } Tex;   /* glyph_sheet: one of the game's face-button icon sheets (msr/glyphs.cpp) */   /* rep: a texture pack's replacement (msr/textures.cpp), rep_extra
                                                                           more mip levels than the game's (its scale, as a power of two) */
 static int tex_lod_extra[3];   /* per unit, for sampler_for: the replacement's extra levels */
@@ -724,6 +729,54 @@ static int tex_packed[3];      /* per unit, for sampler_for: a texture pack's re
 static int tex_gui[3];         /* per unit, for sampler_for: one of the game's interface atlases (sharp_ui, #106) */
 static Tex *texs; static int ntex, cap_tex;
 static Img white;
+
+/* The cache within the GPU's memory (tex_budget.c, #123): once a second the numbers are looked at, and when there is too
+   much, the textures drawn longest ago go, two a batch (about twenty a frame: the driver takes its time to free each). One
+   drawn again is made again, its pack's replacement from the pixels still in memory or its file (the game's own texture
+   shows meanwhile). At a batch's start: nothing of this batch uses one yet, and the earlier ones have finished when the
+   images are destroyed (img_retire). */
+static void tex_let_go(int i) {
+    Tex *t = &texs[i];
+    const uint64_t bytes = tex_bytes_of(t->w, t->h, t->levels) + t->rep_bytes;
+    if (t->im.img) img_retire(&t->im);
+    if (t->rep.img) { img_retire(&t->rep); g_tex_packed--; }
+    g_tex_held_bytes -= bytes; g_tex_dropped_bytes += bytes; g_tex_dropped++;
+    texs[i] = texs[--ntex]; g_tex_held = (unsigned)ntex;
+}
+static void tex_trim(void) {
+    static double next, idle, since; static uint64_t bytes_left; static unsigned images_left, let_go, told; static uint64_t let_go_bytes;
+    if (!bytes_left && !images_left) {
+        if (tex_now < next) return;
+        next = tex_now + 1000;
+        static unsigned most; if (!most) { VkPhysicalDeviceProperties dp; vkGetPhysicalDeviceProperties(phys, &dp); most = dp.limits.maxMemoryAllocationCount; }
+        if (!tex_budget_over(g_tex_held_bytes, g_tex_held + g_tex_packed, most, &bytes_left, &images_left, &idle)) { since = 0; return; }
+        if (!since) since = tex_now;
+        let_go = 0; let_go_bytes = 0;
+    }
+    int more = 1;
+    for (int n = 0; n < 2 && more && (bytes_left || images_left); n++) {
+        int oldest = -1;
+        for (int i = 0; i < ntex; i++) if (oldest < 0 || texs[i].last_ms < texs[oldest].last_ms) oldest = i;
+        if (oldest < 0 || tex_now - texs[oldest].last_ms < idle) { more = 0; break; }
+        const uint64_t bytes = tex_bytes_of(texs[oldest].w, texs[oldest].h, texs[oldest].levels) + texs[oldest].rep_bytes;
+        const unsigned images = texs[oldest].rep.img ? 2 : 1;
+        tex_let_go(oldest);
+        let_go++; let_go_bytes += bytes;
+        bytes_left -= bytes < bytes_left ? bytes : bytes_left; images_left -= images < images_left ? images : images_left;
+    }
+    if (more && (bytes_left || images_left)) return;   /* (the next batch goes on) */
+    if (let_go && told++ < 20)
+        fprintf(stderr, "pica_vk: textures: %u not drawn lately let go (%llu MB) to stay within the GPU's memory; %d held (%llu MB)%s\n", let_go,
+                (unsigned long long)(let_go_bytes >> 20), ntex, (unsigned long long)(g_tex_held_bytes >> 20), told == 20 ? " (not told again)" : "");
+    /* everything left is in use, and it has been too much for half a minute: the pack is too big for this GPU */
+    static int warned; uint64_t used, budget, size;
+    if (!more && !warned && g_tex_packed && tex_now - since > 30000 && video_gpu_memory(&used, &budget, &size) && used > budget) {
+        warned = 1;
+        fprintf(stderr, "pica_vk: textures: those in use take more than the GPU has (%llu MB of %llu): the Textures tab's Texture pack size at Half takes a quarter of the memory\n",
+                (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20));
+    }
+    bytes_left = 0; images_left = 0; next = tex_now + 1000;
+}
 
 /* bytes of one mip level; levels follow each other in guest memory, level 0 first */
 static uint32_t tex_level_size(const Tex *t, int l) { return (t->w >> l) * (t->h >> l) * (uint32_t)pica_tex_bpp[t->fmt] / 8; }
@@ -1047,6 +1100,7 @@ static void tex_replace(Tex *t) {
         vkCmdBlitImage(cb_up, t->rep.img, VK_IMAGE_LAYOUT_GENERAL, t->rep.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
     }
     t->rep_extra = extra;
+    t->rep_bytes = tex_bytes_of(rw, rh, (int)levels); g_tex_held_bytes += t->rep_bytes; g_tex_packed++;
     g_vk_tex_uploads++;
     static int trace = -1; if (trace < 0) trace = getenv("PWR_TEXPACK_TRACE") != NULL;
     if (trace) fprintf(stderr, "texpack: %08x %ux%u fmt %d levels %d -> %ux%u (%u levels%s) key %016llX\n", t->addr, t->w, t->h, t->fmt, t->levels, rw, rh, levels,
@@ -1108,6 +1162,7 @@ static VkImageView tex_get_(int unit, int *full) {
         img_create_mip(&t->im, w, h, (uint32_t)levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         to_general(cb_up, t->im.img, VK_IMAGE_ASPECT_COLOR_BIT);
         t->hash = hash_note(addr, size, &t->hgen); t->checked_list = list_no; need = 1;
+        g_tex_held = (unsigned)ntex; g_tex_held_bytes += tex_bytes_of(w, h, levels);
     } else if (t->checked_list != list_no) {
         t->checked_list = list_no;
         if (bytes_changed(addr, size, &t->hash, &t->hgen, "texture")) {
@@ -1132,7 +1187,7 @@ static VkImageView tex_get_(int unit, int *full) {
         t->gui = -1;   /* (worked out below, once the interface's atlases are read) */
         static int ptrace = -1; if (ptrace < 0) ptrace = getenv("PWR_TEXPACK_TRACE") != NULL;
         if (ptrace && t->rep.img) fprintf(stderr, "texpack: %08x %ux%u fmt %d changed: its replacement dropped\n", addr, w, h, fmt);
-        if (t->rep.img) img_retire(&t->rep);
+        if (t->rep.img) { img_retire(&t->rep); g_tex_held_bytes -= t->rep_bytes; g_tex_packed--; t->rep_bytes = 0; }
         t->rep_extra = 0;
         t->find_pending = 0;
         t->rep_key = msr_textures_active() ? msr_texture_find(g_mem + addr, w, h, fmt, t->hash, &t->find_pending) : 0;
@@ -1143,7 +1198,7 @@ static VkImageView tex_get_(int unit, int *full) {
     }
     if (need && tex_upload(t)) { t->checked_list = 0; t->hash = 0; t->hgen = 0; *full = 1; return NULL; }   /* hash 0: re-upload after the flush */
     if (t->rep_key && !t->rep.img) tex_replace(t);
-    t->used_batch = t->last_batch = batch_no;
+    t->used_batch = t->last_batch = batch_no; t->last_ms = tex_now;
     if (t->gui < 0 && (t->gui = msr_gui_texture(g_mem + addr, w, h, fmt)) > 0) {   /* (the log: once each) */
         static uint32_t told[8]; static int ntold; int seen = 0;
         for (int i = 0; i < ntold; i++) seen |= told[i] == addr;

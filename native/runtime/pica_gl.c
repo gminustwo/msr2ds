@@ -36,6 +36,7 @@
 #include "pica_gl.h"
 #include "gl_load.h"
 #include "msr/msr.h"
+#include "tex_budget.h"
 #include <SDL.h>
 #include <math.h>
 #include <pthread.h>
@@ -285,6 +286,7 @@ static void surf_free(Surf *s) {
 }
 /* the texture cache (below) */
 typedef struct { uint32_t addr, w, h; int fmt, levels; GLuint tex; uint64_t hash; uint32_t checked_list;
+                 double last_ms; uint64_t rep_bytes;   /* when it was last drawn with (tex_trim); the replacement's size */
                  uint64_t rep_key; GLuint rep; int rep_extra, find_pending, glyph_sheet; unsigned glyph_ver, dump_gen; } Tex;   /* rep: a texture pack's */
 static Tex *texs; static int ntex, cap_tex;
 static void wb_complete(Surf *s);
@@ -645,6 +647,37 @@ static int tex_lod_extra[3];   /* per unit, for sampler_for: the replacement's e
 static int tex_packed[3];      /* per unit, for sampler_for: a texture pack's replacement is bound (smooth_packs) */
 static uint32_t tex_level_size(const Tex *t, int l) { return (t->w >> l) * (t->h >> l) * (uint32_t)pica_tex_bpp[t->fmt] / 8; }
 
+/* the cache within the GPU's memory, as pica_vk.c's (tex_budget.c, #123); between two command lists */
+static double tex_now;   /* this list's start (ms) */
+static void tex_trim(void) {
+    static double next, idle; static uint64_t bytes_left, let_go_bytes; static unsigned images_left, let_go, told;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); tex_now = (double)ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6;
+    if (!bytes_left && !images_left) {
+        if (tex_now < next) return;
+        next = tex_now + 1000;
+        if (!tex_budget_over(g_tex_held_bytes, g_tex_held + g_tex_packed, 0, &bytes_left, &images_left, &idle)) return;
+        let_go = 0; let_go_bytes = 0;
+    }
+    for (int n = 0; n < 2 && bytes_left; n++) {
+        int oldest = -1;
+        for (int i = 0; i < ntex; i++) if (oldest < 0 || texs[i].last_ms < texs[oldest].last_ms) oldest = i;
+        if (oldest < 0 || tex_now - texs[oldest].last_ms < idle) { bytes_left = 0; break; }
+        Tex *t = &texs[oldest];
+        const uint64_t bytes = tex_bytes_of(t->w, t->h, t->levels) + t->rep_bytes;
+        if (t->rep) g_tex_packed--;
+        tex_delete(&t->tex); tex_delete(&t->rep);
+        texs[oldest] = texs[--ntex];
+        g_tex_held = (unsigned)ntex; g_tex_held_bytes -= bytes; g_tex_dropped_bytes += bytes; g_tex_dropped++;
+        bytes_left -= bytes < bytes_left ? bytes : bytes_left;
+        let_go++; let_go_bytes += bytes;
+    }
+    if (bytes_left) return;   /* (the next list goes on) */
+    if (let_go && told++ < 20)
+        fprintf(stderr, "pica_gl: textures: %u not drawn lately let go (%llu MB) to stay within the GPU's memory; %d held (%llu MB)%s\n", let_go,
+                (unsigned long long)(let_go_bytes >> 20), ntex, (unsigned long long)(g_tex_held_bytes >> 20), told == 20 ? " (not told again)" : "");
+    images_left = 0; next = tex_now + 1000;
+}
+
 static void tex_upload(Tex *t) {
     uint32_t maddr = t->addr;
     bind_scratch(t->tex);
@@ -678,6 +711,7 @@ static void tex_replace(Tex *t) {
     if (levels > 1) glGenerateMipmap(GL_TEXTURE_2D);
     msr_texture_done(t->rep_key);
     t->rep_extra = extra;
+    t->rep_bytes = tex_bytes_of(rw, rh, levels); g_tex_held_bytes += t->rep_bytes; g_tex_packed++;
     g_vk_tex_uploads++;
 }
 
@@ -710,6 +744,7 @@ static GLuint tex_get(int unit, int *flush) {
         t->addr = addr; t->w = w; t->h = h; t->fmt = fmt; t->levels = levels;
         t->tex = tex_new(w, h, 0, levels);
         t->hash = hash_mem(addr, size); t->checked_list = list_no; need = 1;
+        g_tex_held = (unsigned)ntex; g_tex_held_bytes += tex_bytes_of(w, h, levels);
     } else if (t->checked_list != list_no) {
         t->checked_list = list_no;
         const uint64_t hh = hash_mem(addr, size);
@@ -718,6 +753,7 @@ static GLuint tex_get(int unit, int *flush) {
     if (!need && t->glyph_sheet && t->glyph_ver != msr_glyph_version()) need = 1;   /* another device's face-button icons */
     if (need) {   /* new bytes: a texture pack may replace them (looked up by their hash, msr/textures.cpp) */
         t->glyph_sheet = msr_glyph_sheet(g_mem + addr, w, h, fmt); t->glyph_ver = msr_glyph_version();
+        if (t->rep) { g_tex_held_bytes -= t->rep_bytes; g_tex_packed--; t->rep_bytes = 0; }
         tex_delete(&t->rep);
         t->rep_extra = 0; t->find_pending = 0;
         t->rep_key = msr_textures_active() ? msr_texture_find(g_mem + addr, w, h, fmt, t->hash, &t->find_pending) : 0;
@@ -727,6 +763,7 @@ static GLuint tex_get(int unit, int *flush) {
     if (g_msr_dump_gen && (need || t->dump_gen != g_msr_dump_gen)) {   /* "Dump game textures": offered once (msr/textures.cpp) */
         t->dump_gen = g_msr_dump_gen; msr_texture_dump(g_mem + addr, w, h, fmt, t->hash);
     }
+    t->last_ms = tex_now;
     if (t->rep_key && !t->rep) tex_replace(t);
     if (t->rep) { tex_lod_extra[unit] = t->rep_extra; tex_packed[unit] = 1; return t->rep; }
     return t->tex;
@@ -1283,6 +1320,7 @@ static void pica_gl_flush_(void) {
     gpu_time_end();
     if (issued) glFlush();   /* (another context may wait for these fences) */
     batch_no++; list_no++; batch_open = 0; cur_c = cur_d = NULL;
+    tex_trim();
     g_vk_batches++;
 }
 

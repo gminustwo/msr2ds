@@ -3005,6 +3005,22 @@ int video_gpu_memory(uint64_t *used, uint64_t *budget, uint64_t *size) {
     return *size != 0;
 }
 
+/* what kind of GPU (tex_budget.c): 1 built into the processor (it takes the computer's memory), 0 a card, with *heap its
+   own memory in bytes; -1 not known (OpenGL) */
+int video_gpu_shape(uint64_t *heap) {
+    static int kind = -2; static uint64_t bytes;
+    *heap = 0;
+    if (!phys || use_gl) return -1;
+    if (kind == -2) {
+        VkPhysicalDeviceProperties dp; vkGetPhysicalDeviceProperties(phys, &dp);
+        VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+        for (uint32_t i = 0; i < mp.memoryHeapCount; i++) if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) bytes += mp.memoryHeaps[i].size;
+        kind = dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    }
+    *heap = bytes;
+    return kind;
+}
+
 int video_vk(VkPhysicalDevice *p, VkDevice *d, VkQueue *q, uint32_t *family) {
     if (!dev || !vk_hw) return -1;
     *p = phys; *d = dev; *q = queue; *family = qfam; return 0;
