@@ -455,6 +455,14 @@ GX thread a frame in 3DNewLand, 0.5 ms after. `PWR_VK_DL_MEM=uncached` takes unc
 `PWR_VK_DL_MEM=noncoherent` invalidates by hand on any GPU. The log says which memory the downloads use ("downloads
 (write-backs) in ... memory").
 
+**Done words** (2026-12-12, #117, from Nikguy321): the GPU writes a word at the end of each batch and of each read-back
+of the bottom screen, and the checks that must never wait (the VBlank's landing, `pica_vk_sync_ready`, and the bottom
+screen's, `pica_vk_bottom_pixels`) ask the driver about a fence only once its word is there. Turnip before Mesa 26.3
+answers `vkGetFenceStatus` only when the GPU is done: at 5x on an Adreno 740 the main thread waited 6.5 ms at every
+VBlank, holding the GSP's lock. On with every Turnip; `PWR_VK_DONE_WORDS=1` on any driver, `=0` none. (With the GPU as
+the limit the log's "the VBlank late" reads 100 ms and more: the main loop's ticks fall behind their plan by up to
+250 ms, then start over. Not a delay of the input, which each tick reads just before its VBlank.)
+
 **OpenGL** (2026-11-08, msr2ds issue 34; Windows, and Linux untried: CMake's `MSR_OPENGL`): for graphics without Vulkan
 (Intel's before the 6th generation on Windows, issue 24) or without its 1.3. `--renderer=auto|vulkan|opengl` (the
 Display tab's Graphics API, `settings.ini` `[native]` `renderer`, which the launcher passes on and uses for its own
