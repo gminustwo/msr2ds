@@ -210,7 +210,9 @@ PC builds it for the app:
    among the Files app's places as **msr2ds**, beside Downloads and the SD card),
    where you copy files in from Downloads or an SD card. From a PC over USB:
    `Android/data/io.github.gminustwo.msrnative/files/user` (some phones keep that
-   folder from file managers on the device itself).
+   folder from file managers on the device itself, and Android may keep the app
+   out of a folder copied in that way: the Textures and Mods tabs say so, and a
+   copy made in the Files app always works).
 4. Start the app: the launcher finds both. Play.
 
 The Back button opens the game's menu. Saves and settings are in the same user
