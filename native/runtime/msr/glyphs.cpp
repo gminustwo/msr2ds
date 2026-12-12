@@ -216,7 +216,7 @@ void Apply(u32 dev) {
                          dialog_shown.exchange(dshown) != dshown | dialog_symbols.exchange(dsymbols) != dsymbols;
     if (changed) version.fetch_add(1);
     if (device) {
-        static const char* const names[] = {"unknown", "keyboard", "Xbox", "PlayStation", "Nintendo"};
+        static const char* const names[] = {"the game's own (the touch screen)", "keyboard", "Xbox", "PlayStation", "Nintendo"};
         std::fprintf(stderr, "msr: buttons: %s\n", names[dev]);
     }
 }
@@ -233,6 +233,10 @@ extern "C" void msr_input_device(int pad, int sdl_type) {
     if (const u32 f = Forced()) { Apply(f); return; }
     if (pad) device_type = static_cast<u32>(sdl_type);
     Apply(pad ? DeviceOf(sdl_type) : G::Keyboard);
+}
+// the touch screen was used: the game's own icons (A, B, X and Y as it draws them), which the touch controls are labeled with
+extern "C" void msr_input_touch(void) {
+    if (!Forced() && G::device.load(std::memory_order_relaxed) != G::Unknown) Apply(G::Unknown);
 }
 // video.c: a pad was used last (the mouse pointer hides in play)
 extern "C" int msr_input_pad_active(void) {

@@ -35,7 +35,11 @@ int msr_settings_touch_controls(void);        /* the on-screen touch controls (#
 union SDL_Event;
 typedef struct { float x, y, r, knob_x, knob_y; int held, kind; char label[8]; } MsrTouchControl;   /* kind: 0 button, 1-4 D-pad up/down/left/right, 5 circle pad */
 int msr_touch_controls_event(const union SDL_Event *e, int window_w, int window_h);   /* 1: theirs */
-void msr_touch_controls_frame(int in_play, int menu_open);
+/* where the game is (compositor.cpp): in play, a panel of the touch screen over play (the pause menu), the title menus and
+   whatever else is not play, a prompt there (the title's "Press A to Start") */
+enum { MSR_TOUCH_PLAY = 1, MSR_TOUCH_PAUSE, MSR_TOUCH_MENU, MSR_TOUCH_TITLE };
+int msr_touch_mode(void);
+void msr_touch_controls_frame(int where, int menu_open, int window_w, int window_h);
 void msr_touch_controls_other_input(void);   /* a pad or the keyboard was used (Auto hides them) */
 int msr_touch_controls_layout(MsrTouchControl *out, int max);
 void msr_overlay_toggle(void);
@@ -146,6 +150,7 @@ int msr_map_marker(float *x, float *y);   /* minimap.cpp: her marker on the HUD'
 int msr_map_focus(void);   /* minimap.cpp: the game's map shows a place of its own (1: the DNA scanner's way, 2: another); 0 if not */
 int msr_input_pad_active(void);   /* the last input came from a gamepad (glyphs.cpp) */
 void msr_input_device(int pad, int sdl_type);   /* video.c: the input just used (0 = keyboard/mouse), for the button names and icons (glyphs.cpp) */
+void msr_input_touch(void);       /* ...the touch screen: the game's own icons, as the touch controls are labeled */
 void msr_input_bindings_changed(void);
 /* Unless the HUD shows, an Xbox or PlayStation pad chooses with its bottom face button and goes back with its right one
    (glyphs.cpp; input.c input_pad_bound): msr_buttons_state (compositor.cpp, each frame) says whether its buttons and its

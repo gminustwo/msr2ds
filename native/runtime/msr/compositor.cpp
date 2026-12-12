@@ -75,6 +75,7 @@ struct State {
     s64 prompt_since_us = 0, prompt_seen_us = 0;
     bool prompt_over_menu = false;   // the prompt showing came straight from a menu: one of its dialogs (msr_compose)
     bool in_play = false;
+    bool prompt_blinks = false;   // a prompt shows, or did a moment ago (msr_touch_mode)
     bool credits = false;   // the credits were on last frame (msr_credits_showing; for the log)
     s64 hud_seen_us = -1'000'000'000;   // the HUD last showed (the pad's menus' layout, glyphs.cpp): not yet
     bool menu_icons = true;   // the icons in the menus' layout: the game starts in its menus
@@ -1149,6 +1150,10 @@ extern "C" int msr_panel_touch(float wx, float wy, float ww, float wh, int* tx, 
 }
 
 extern "C" int msr_world_in_play(void) { return st.in_play ? 1 : 0; }
+extern "C" int msr_touch_mode(void) {   // (touch_controls.cpp: which buttons a finger needs)
+    if (st.in_play) return st.menu_live || P::panel_visible.load(std::memory_order_relaxed) ? MSR_TOUCH_PAUSE : MSR_TOUCH_PLAY;
+    return st.prompt_blinks && !st.menu_live ? MSR_TOUCH_TITLE : MSR_TOUCH_MENU;   // (a prompt shows as a panel too)
+}
 extern "C" int msr_beams_held(void) { return st.beams_held ? 1 : 0; }
 extern "C" int msr_menu_live(void) { return st.menu_live ? 1 : 0; }
 
@@ -1334,6 +1339,9 @@ extern "C" void msr_compose(const uint8_t* bottom, double now_s, unsigned button
     } else {
         st.prompt_seen_us = now_us;
     }
+    // (the title's "Press A to Start" blinks: between two of them the touch screen reads as its emblem alone)
+    st.prompt_blinks = state == P::Bottom::Prompt ||
+                       (state == P::Bottom::Logo && st.prompt_seen_us > 0 && now_us - st.prompt_seen_us < 1'500'000);
     // The pad's menus' layout (glyphs.cpp): its buttons choose and go back unless the HUD shows, from a menu at once or
     // anything else held 300 ms (2026-11-03, the user: "in game it also needs to change too": the game's dialogs over
     // play, "Save your progress?", show the emblem below). Its icons follow from a menu, or a prompt held 300 ms (the

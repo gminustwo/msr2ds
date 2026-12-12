@@ -630,11 +630,13 @@ extern "C" int msr_overlay_event(const SDL_Event* e, float sx, float sy) {
     }
     switch (e->type) {
     case SDL_MOUSEMOTION:
+        O().PointerIsTouch(e->motion.which == SDL_TOUCH_MOUSEID);
         O().MousePosition(static_cast<float>(e->motion.x) * sx, static_cast<float>(e->motion.y) * sy);
         return visible;
     case SDL_MOUSEBUTTONDOWN:
     case SDL_MOUSEBUTTONUP: {
         if (!visible) return 0;
+        O().PointerIsTouch(e->button.which == SDL_TOUCH_MOUSEID);
         O().MousePosition(static_cast<float>(e->button.x) * sx, static_cast<float>(e->button.y) * sy);
         const int button = e->button.button == SDL_BUTTON_LEFT ? 0 : e->button.button == SDL_BUTTON_RIGHT ? 1
                          : e->button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
@@ -660,6 +662,7 @@ extern "C" int msr_overlay_event(const SDL_Event* e, float sx, float sy) {
     case SDL_CONTROLLERBUTTONDOWN:
     case SDL_CONTROLLERBUTTONUP:
         if (!visible) return 0;
+        if (visible) O().PointerIsTouch(false);
         if (const ImGuiKey key = PadKeyOf(e->cbutton.button); key != ImGuiKey_None) {
             O().Key(key, e->type == SDL_CONTROLLERBUTTONDOWN);
         }
