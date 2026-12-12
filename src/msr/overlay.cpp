@@ -1628,9 +1628,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         }
 #endif
     };
-    // msr-native's Skip the launcher (PlayerSettings::skip_launcher): the launcher's, under Play (not in the Android app)
+    // msr-native's Skip the launcher (PlayerSettings::skip_launcher): the launcher's, under Play
     const auto skip_row = [&] {
-#if defined(MSR_NATIVE) && !defined(__ANDROID__)
+#ifdef MSR_NATIVE
         row("Skip the launcher");
         player_changed |= OnOff("##skiplauncher", &p.skip_launcher);
         Note("From the next start, msr-native goes straight into the game. Quit to the launcher in the game's menu "

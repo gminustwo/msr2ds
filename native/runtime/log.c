@@ -605,7 +605,8 @@ void log_start_lines(void) {
         const char *by = getenv("MSR_STARTED_BY");
         const char *who =
 #ifdef __ANDROID__
-            "the app";
+            by && !strcmp(by, "direct") ? "the app's Play shortcut, without the launcher"
+            : by && !strcmp(by, "skip") ? "the app, the launcher skipped (its Skip the launcher)" : "the app's launcher";
 #else
             by && !strcmp(by, "launcher") ? "the launcher's Play" : by && !strcmp(by, "direct") ? "the direct start (msr-native-direct)"
             : by && !strcmp(by, "skip") ? "msr-native, the launcher skipped (its Skip the launcher)"

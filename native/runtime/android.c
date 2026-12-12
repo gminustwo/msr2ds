@@ -351,6 +351,13 @@ void msr_android_bottom_held(int held) {
 
 /* BottomDisplay's SurfaceView (the app's UI thread): a surface, or none (surfaceDestroyed). Without one it returns once
    video.c has let go of the old surface (a second at most: the game may be held, or not drawing) */
+/* MsrActivity.onNewIntent (the Play shortcut while the app runs, #100) */
+int msr_overlay_launcher_mode(void);   /* msr/overlay_host.h */
+JNIEXPORT jboolean JNICALL Java_io_github_gminustwo_msrnative_MsrActivity_launcherShows(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return msr_overlay_launcher_mode() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL Java_io_github_gminustwo_msrnative_BottomDisplay_bottomSurface(JNIEnv *env, jclass cls, jobject surface,
                                                                                       jint w, jint h) {
     (void)cls;

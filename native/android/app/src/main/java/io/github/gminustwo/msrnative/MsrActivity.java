@@ -17,6 +17,7 @@ import org.libsdl.app.SDLActivity;
  */
 public class MsrActivity extends SDLActivity {
     static final String EXTRA_ARGS = "io.github.gminustwo.msrnative.ARGS";
+    static final String ACTION_PLAY = "io.github.gminustwo.msrnative.PLAY";   // the Play shortcut (PlayActivity)
     static final int PICK_GPU_DRIVER = 1;
     private BottomDisplay bottom;   // the 3DS's bottom screen on a second display (BottomDisplay)
 
@@ -29,8 +30,20 @@ public class MsrActivity extends SDLActivity {
     protected String[] getArguments() {
         final Intent intent = getIntent();
         final String[] args = intent != null ? intent.getStringArrayExtra(EXTRA_ARGS) : null;
-        return args != null ? args : new String[0];
+        if (args != null) return args;
+        return intent != null && ACTION_PLAY.equals(intent.getAction()) ? PLAY : new String[0];
     }
+    private static final String[] PLAY = {"--direct"};   // the game at once, in this process (main.c)
+
+    /** The app's icon or the Play shortcut while the app runs: it comes to the front; Play starts the game if the launcher shows. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (ACTION_PLAY.equals(intent.getAction()) && launcherShows()) relaunch(PLAY);
+    }
+
+    /** The program's (android.c): this process runs the launcher, not the game. */
+    static native boolean launcherShows();
 
     @Override
     protected void onCreate(Bundle state) {

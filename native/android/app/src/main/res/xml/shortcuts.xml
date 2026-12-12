@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the app's shortcuts (a long press on its icon; they can be put on the home screen): Play, the game at once (#100) -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="play"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_play"
+        android:shortcutLongLabel="@string/shortcut_play_long">
+        <intent
+            android:action="io.github.gminustwo.msrnative.PLAY"
+            android:targetPackage="io.github.gminustwo.msrnative"
+            android:targetClass="io.github.gminustwo.msrnative.PlayActivity" />
+    </shortcut>
+</shortcuts>

@@ -877,15 +877,26 @@ static void load_line(double seconds, unsigned game_frames, double frame_max_ms,
    app again with the game's arguments, or the game, after which the app comes back as the launcher (Quit, the game's
    end, or a failure to start), or as the game again (Restart). Closed by the player (the window), it stays closed. */
 static int g_android_argc; static const char *const *g_android_argv;
+static int g_android_alone;   /* started without the launcher (Skip the launcher, the Play shortcut): its Quit ends the app */
 static void android_after_game(int relaunch_game, int relaunch_launcher) {
+    static const char *const launcher[] = { "--launcher" };   /* (whatever Skip the launcher says) */
     if (relaunch_game) msr_android_relaunch(g_android_argc - 1, g_android_argv + 1);
-    if (relaunch_launcher) msr_android_relaunch(0, NULL);
+    if (relaunch_launcher) msr_android_relaunch(1, launcher);
 }
+int msr_launcher_play_args(int direct, const char *const **argv);   /* launcher.cpp */
+void msr_launcher_play_ran(void);
 static int msr_main(int argc, char **argv);
 int main(int argc, char **argv) {   /* SDL_main */
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   /* Back is the menu's (input.c), not the end of the app */
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (chdir(msr_android_root())) return 1;   /* the paths are user/..., as in the PC's folder */
+    {   /* the app's own start: the launcher, or the game at once (#100) */
+        const int direct = argc == 2 && !strcmp(argv[1], "--direct"); const char *const *play;
+        const int n = argc == 1 || direct ? msr_launcher_play_args(direct, &play) : 0;
+        if (n) { argc = n; argv = (char **)play; }
+        else if (direct || (argc == 2 && !strcmp(argv[1], "--launcher"))) argc = 1;
+    }
+    for (int i = 1; i < argc; i++) if (!strncmp(argv[i], "--started-by=", 13)) { setenv("MSR_STARTED_BY", argv[i] + 13, 1); g_android_alone = 1; }
     if (argc > 1) {
         mkdir("user", 0777);
         log_start("user/logs");   /* this session's own log (log.c); the launcher's is its own */
@@ -942,6 +953,7 @@ int main(int argc, char **argv) {
 #endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) continue;   /* the launcher's: the game itself */
+        else if (!strncmp(argv[i], "--started-by=", 13)) continue;   /* (the Android app's main, above) */
         else if (!strcmp(argv[i], "--input=none")) g_input_none = 1;
         else if (!strcmp(argv[i], "--mute")) g_mute = 1;
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
@@ -1160,6 +1172,13 @@ int main(int argc, char **argv) {
         double t = now_s();
         if (next > t) k_sleep_ns((int64_t)((next - t) * 1e9));   /* to the microsecond: the game's frame limiter wakes just before it */
         else if (t - next > 0.25) next = t;          /* fell behind: don't try to catch up */
+#ifdef __ANDROID__
+        {   /* started without the launcher: it runs (the next start needs no launcher in its place, launcher.cpp) */
+            static double began; static int ran;
+            if (!began) began = t;
+            if (g_android_alone && !ran && t - began > 15.0) { ran = 1; msr_launcher_play_ran(); }
+        }
+#endif
         if (t - last_stat >= 2.0) {
             msr_discord_tick();   /* the Metroids left, for Discord Rich Presence */
             stage_set(STAGE_MAIN, "writing the stats and the log");
@@ -1321,7 +1340,9 @@ int main(int argc, char **argv) {
     log_finish(how);   /* the log's last line (log.c) */
     fflush(NULL);
 #ifdef __ANDROID__
-    android_after_game(g_exit == MSR_EXIT_RESTART, *done || g_exit == 0);   /* the window closed: the app stays closed */
+    if (g_android_alone) msr_launcher_play_ran();
+    /* the window closed: the app stays closed; started without the launcher, its Quit closes the app too */
+    android_after_game(g_exit == MSR_EXIT_RESTART, *done || (g_android_alone ? g_exit == MSR_EXIT_LAUNCHER : g_exit == 0));
 #endif
     _exit(g_exit > 0 ? g_exit : 0);
 #endif

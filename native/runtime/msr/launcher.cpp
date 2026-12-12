@@ -2029,15 +2029,21 @@ const char* PackageSuffix() {
     return "-windows-x64.zip";
 #elif defined(__APPLE__)
     return "-macos-arm64.zip";
+#elif defined(__ANDROID__)
+    return "-android-arm64.apk";   // (until 2026-12-12 the next line's: no update was ever offered on a phone)
 #elif defined(__aarch64__)
     return "-aarch64.AppImage";
 #else
     return "-x86_64.AppImage";
 #endif
 }
+std::string waiting_version;   // the newest release the last ReadOffer found
 bool Installable() {
     std::error_code e;
-#ifdef _WIN32
+#ifdef __ANDROID__
+    (void)e;
+    return false;   // (Android installs an app's update itself: the page's .apk, opened)
+#elif defined(_WIN32)
     const fs::path dir = ExePath().parent_path();
     return fs::is_regular_file(dir / "recomp" / "tools" / "msr" / "recomp" / "build_module.py", e) && Writable(dir);
 #elif defined(__APPLE__)
@@ -2087,6 +2093,7 @@ bool ReadOffer(const std::string& text, bool apply) {
     std::string version = best->Str("tag_name");
     if (!version.empty() && (version[0] == 'v' || version[0] == 'V')) version.erase(0, 1);
     const bool installable = Installable();
+    waiting_version = version;
     if (!apply) {   // (only one that Update now can put in place: a download page alone is not worth the launcher)
         if (installable) std::fprintf(stderr, "launcher: msr-native %s waits (the last look found it)\n", version.c_str());
         return installable;
@@ -2104,7 +2111,12 @@ bool ReadOffer(const std::string& text, bool apply) {
     S.update_size = static_cast<std::uint64_t>(best_asset->Num("size"));
     S.update_installable = installable;
     S.update_note = installable ? "A " + Megabytes(S.update_size) + " download. Your saves, settings, mods and the native code stay."
+#ifdef __ANDROID__
+                                : std::string("Download its .apk from the page and open it: Android installs it over this one. "
+                                              "Your saves, settings, mods and the native code stay.");
+#else
                                 : std::string("Download it from its page.");
+#endif
     S.dirty = true;
     return true;
 }
@@ -2115,17 +2127,26 @@ void CheckForUpdate() {
     std::string url = "https://api.github.com/repos/" MSR_UPDATE_REPO "/releases?per_page=20";
     if (const char* u = std::getenv("MSR_UPDATE_URL"); u && *u) url = u;
     if (url == "off") return;
-    const std::string curl = SystemTool("curl");
-    if (curl.empty()) return;
     std::error_code e;
     fs::create_directories(UpdateFolder(), e);
     const fs::path list = UpdateFolder() / "releases.json";
     fs::remove(list, e);
+#ifdef __ANDROID__   // (Android has no curl: the app's own request, as the bug reports')
+    const int status = msr_android_http("GET", url.c_str(), "Accept: application/vnd.github+json\nUser-Agent: msr2ds-launcher/" MSR_NATIVE_VERSION "\n", "", Utf8(list).c_str());
+    if (status != 200) {
+        UpdateLog("no release list from " + url + " (" + std::to_string(status) + ")");
+        fs::remove(list, e);
+        return;
+    }
+#else
+    const std::string curl = SystemTool("curl");
+    if (curl.empty()) return;
     if (!UpdateTool({curl, "-sSfL", "--max-time", "20", "--connect-timeout", "10", "-H", "Accept: application/vnd.github+json",
                      "-o", Utf8(list), url})) {
         UpdateLog("no release list from " + url);
         return;
     }
+#endif
     ReadOffer(ReadText(list), true);
 }
 
@@ -3049,7 +3070,7 @@ void SyncRestart() {
 // How the game was started, for its log (log.c) and its menu's Quit to the launcher: "launcher" (the launcher's Play),
 // "direct" (msr-native-direct) or "skip" (Skip the launcher)
 static const char* started_by = "launcher";
-bool StartGame() {
+std::vector<std::string> GameArgs() {
     MsrIni::File file(Utf8(S.settings));
     const bool fullscreen = file.Bool("native", "fullscreen", false), vsync = file.Bool("native", "vsync", true);
     const int resolution = static_cast<int>(file.Number("native", "resolution", 4));
@@ -3077,6 +3098,13 @@ bool StartGame() {
         std::scoped_lock lock{S.lock};
         if (S.gpu_driver_option && !S.gpu_driver.empty()) args.push_back("--gpu-driver=" + S.gpu_driver);
     }
+#endif
+    return args;
+}
+
+bool StartGame() {
+    const std::vector<std::string> args = GameArgs();
+#ifdef __ANDROID__
     {   // the app again, as the game (main.c starts its session's log there, user/logs); this process ends
         std::fprintf(stderr, "launcher: starting the game\n");
         std::vector<const char*> argv;
@@ -3205,8 +3233,10 @@ void PublishGame() {
 extern "C" void msr_report_game_start(const char* user_dir) {
     S.user = FromUtf8(user_dir && *user_dir ? user_dir : "user");
     game_reports = ReportOption();
-#ifndef __ANDROID__
     if (const char* by = std::getenv("MSR_STARTED_BY")) game_without_launcher = !std::strcmp(by, "direct") || !std::strcmp(by, "skip");
+#ifdef __ANDROID__
+    // no launcher runs beside the game there: the look at the releases is made here, for its next start (UpdateWaiting)
+    if (game_without_launcher) std::thread([] { CheckForUpdate(); }).detach();
 #endif
     std::scoped_lock lock{S.lock};
     S.in_game = true;
@@ -3392,6 +3422,9 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_gminustwo_msrnative_MsrActivity
 namespace {
 
 // The user folder, the working folder (the game's paths are user/...) and the log: the launcher's and the direct start's
+#ifdef __ANDROID__
+std::string skip_note;   // why the launcher opens although the game was to start at once (msr_launcher_play_args)
+#endif
 void Setup() {
     S.root = DataRoot();
     std::error_code e;
@@ -3413,6 +3446,9 @@ void Setup() {
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
     std::fprintf(stderr, "launcher: msr-native %s, user folder %s\n", MSR_NATIVE_VERSION, Utf8(S.user).c_str());
+#ifdef __ANDROID__
+    if (!skip_note.empty()) std::fprintf(stderr, "launcher: in place of the game: %s\n", skip_note.c_str());
+#endif
 #ifdef _WIN32
     _putenv("PYTHONUNBUFFERED=1"); _putenv("PYTHONUTF8=1"); _putenv("PYTHONDONTWRITEBYTECODE=1");
     _putenv("PYTHONHOME="); _putenv("PYTHONPATH=");
@@ -3579,7 +3615,8 @@ int Launcher() {
 #ifdef __ANDROID__
     if (S.place_restart) {   // moved: the launcher again, in its new place
         std::fprintf(stderr, "launcher: starting again in the new place\n");
-        msr_android_relaunch(0, nullptr);
+        const char* const launcher[] = {"--launcher"};
+        msr_android_relaunch(1, launcher);
     }
 #endif
     if (!S.restart_into.empty()) {   // an update: its program, in this one's place (its launcher, Skip the launcher or not)
@@ -3650,20 +3687,72 @@ int PlayWithoutLauncher(const char* how) {
     return code;
 }
 
-#ifndef __ANDROID__
 // Skip the launcher (PlayerSettings::skip_launcher, the launcher's Game tab), from the settings file
 bool SkipLauncher() {
     return MsrIni::File(Utf8(S.settings)).Bool("General", "skip_launcher", false);
 }
-#endif
 
 } // namespace
+
+#ifdef __ANDROID__
+// main.c, the app's start without arguments, or with the Play shortcut's --direct (2026-12-12, #100): the game's
+// arguments when it is to be played in this process, without the launcher and its second start of the app (for the
+// shortcut, and with Skip the launcher on; a home screen that counts play time lost the game at that second start).
+// Their number, the first the program; 0: the launcher, as on a PC when the game cannot start yet or a newer release
+// waits, and when the last such start ended early (the game's process ends with a crash there: nobody is left to open
+// the launcher, so the next start does; SkipMark) or ended while opening the graphics.
+static const char* const SkipMark = "user/msr/started-without-launcher.txt";
+extern "C" int msr_launcher_play_args(int direct, const char* const** argv) {
+    S.root = DataRoot();
+    S.user = S.root / "user";
+    S.settings = S.user / "msr" / "settings.ini";
+    if (!direct && !SkipLauncher()) return 0;
+    std::error_code e;
+    if (fs::remove(S.root / SkipMark, e)) {
+        skip_note = "the last start without the launcher ended in its first seconds";
+        return 0;
+    }
+    if (video_game_ended_opening() || fs::exists(S.user / "msr" / "gpu-driver-failed.txt", e)) {
+        skip_note = "the last start could not open the graphics";
+        return 0;
+    }
+    ReadGame();
+    CheckCode();
+    ReadGpuDriver();
+    S.gpu_driver_option = true;   // (chosen on an Adreno GPU only; which GPU this is shows once the graphics are open)
+    if (S.game.empty() || !S.game_note.empty() || S.code != Code::Ready) {
+        skip_note = "the game cannot start yet (the game file or the native code)";
+        return 0;
+    }
+    // a newer release that the last look found: the launcher, once for each (it is Android that installs it, so it can
+    // wait as long as the player likes)
+    const fs::path told = UpdateFolder() / "offered.txt";
+    waiting_version.clear();
+    UpdateWaiting();
+    if (!waiting_version.empty() && Trim(ReadText(told)) != waiting_version) {
+        WriteText(told, waiting_version + "\n");
+        skip_note = "msr-native " + waiting_version + " is out";
+        return 0;
+    }
+    static std::vector<std::string> args = GameArgs();
+    args.push_back(direct ? "--started-by=direct" : "--started-by=skip");
+    static std::vector<const char*> pointers;
+    for (const auto& a : args) pointers.push_back(a.c_str());
+    pointers.push_back(nullptr);
+    WriteText(S.root / SkipMark, "The game was started without the launcher. Deleted once it has run for a while.\n");
+    *argv = pointers.data();
+    return static_cast<int>(args.size());
+}
+// main.c: the game has run for a while, or ended as it should
+extern "C" void msr_launcher_play_ran(void) { std::remove(SkipMark); }
+extern "C" int msr_launcher_moving(void) { return S.place_restart ? 1 : 0; }   // (overlay_host.cpp SaveInBackground)
+#endif
 
 // main.c, when the program is started on its own: the launcher until it is closed (may_skip 0: --launcher, always),
 // or with Skip the launcher on, the game at once as the direct start plays it. 0 when closed normally.
 extern "C" int msr_launcher_main(int may_skip) {
     Setup();
-#ifndef __ANDROID__   // (the app's launcher and game are each a start of the app: android.c)
+#ifndef __ANDROID__   // (the app's launcher and game are each a start of the app: msr_launcher_play_args decides before)
     if (may_skip && SkipLauncher()) {
         std::fprintf(stderr, "launcher: Skip the launcher is on: the game at once (msr-native --launcher opens the launcher)\n");
         return PlayWithoutLauncher("skip");
