@@ -447,6 +447,14 @@ DisplayTransfer copies the target's image into the image video.c shows, skipping
 internal resolution, 1x included. `PWR_VK_NO_GPUCOPY=1` goes back to the CPU copies (A/B), `PWR_VK_SYNC=1` waits for
 every batch.
 
+**Download memory** (2026-12-12, 3DNewLand issue 15): the downloads' rings take host memory that is cached and
+coherent; where the GPU has cached memory only without coherence (Mali), that, invalidated before each download is
+read (`dl_invalidate`); with no cached memory at all, each download is copied out whole (memcpy) before it is
+converted. A Mali phone had been reading its downloads from uncached memory a pixel at a time: 15-19 ms of the
+GX thread a frame in 3DNewLand, 0.5 ms after. `PWR_VK_DL_MEM=uncached` takes uncached memory on the PC, as such a GPU;
+`PWR_VK_DL_MEM=noncoherent` invalidates by hand on any GPU. The log says which memory the downloads use ("downloads
+(write-backs) in ... memory").
+
 **OpenGL** (2026-11-08, msr2ds issue 34; Windows, and Linux untried: CMake's `MSR_OPENGL`): for graphics without Vulkan
 (Intel's before the 6th generation on Windows, issue 24) or without its 1.3. `--renderer=auto|vulkan|opengl` (the
 Display tab's Graphics API, `settings.ini` `[native]` `renderer`, which the launcher passes on and uses for its own

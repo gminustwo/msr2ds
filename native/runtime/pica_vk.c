@@ -146,7 +146,8 @@ static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want) {
         if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) return i;
     return UINT32_MAX;
 }
-typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; } Ring;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; int noncoherent, uncached; } Ring;
+static VkDeviceSize nc_atom;   /* nonCoherentAtomSize: what an invalidated range is rounded to */
 static int ring_init(Ring *r, VkDeviceSize size, VkBufferUsageFlags usage, int cached) {
     memset(r, 0, sizeof *r);
     VkBufferCreateInfo bi = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage };
@@ -154,11 +155,46 @@ static int ring_init(Ring *r, VkDeviceSize size, VkBufferUsageFlags usage, int c
     VkMemoryRequirements mr; vkGetBufferMemoryRequirements(dev, r->buf, &mr);
     VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
         .memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) };
-    /* CPU reads (downloads) need cached memory: reads from write-combined memory are very slow */
-    if (cached) { uint32_t t = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT); if (t != UINT32_MAX) ai.memoryTypeIndex = t; }
+    /* CPU reads (downloads) need cached memory: reads from write-combined or uncached memory are very slow. (3DNewLand #15) Mali
+       drivers offer cached memory only without coherence: taken then, its downloads invalidated by hand before they are
+       read (dl_invalidate). Before, such a phone read its downloads from uncached memory: 15-19 ms of the GX thread a
+       frame went to the write-backs (0.2-0.5 ms on a PC at 9x). PWR_VK_DL_MEM=uncached / noncoherent: as such a GPU. */
+    if (cached) {
+        static int force = -1;
+        if (force < 0) { const char *e = getenv("PWR_VK_DL_MEM"); force = !e ? 0 : !strcmp(e, "uncached") ? 1 : !strcmp(e, "noncoherent") ? 2 : 0; }
+        const VkMemoryPropertyFlags hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, hc = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, hk = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        uint32_t t = force ? UINT32_MAX : mem_type(mr.memoryTypeBits, hv | hc | hk);
+        if (t != UINT32_MAX) ai.memoryTypeIndex = t;
+        else if (force != 1 && (t = mem_type(mr.memoryTypeBits, hv | hk)) != UINT32_MAX) { ai.memoryTypeIndex = t; r->noncoherent = 1; }
+        else if (force == 1) {   /* (the test: a host-visible type without the cached bit, if the GPU has one) */
+            VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+            for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+                if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & (hv | hc | hk)) == (hv | hc)) { ai.memoryTypeIndex = i; break; }
+        }
+        { VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+          r->uncached = ai.memoryTypeIndex < mp.memoryTypeCount && !(mp.memoryTypes[ai.memoryTypeIndex].propertyFlags & hk); }
+        if (force == 2) r->noncoherent = 1;   /* (coherent memory, invalidated anyway: the calls are checked on any GPU) */
+        if (!nc_atom) { VkPhysicalDeviceProperties dp; vkGetPhysicalDeviceProperties(phys, &dp); nc_atom = dp.limits.nonCoherentAtomSize ? dp.limits.nonCoherentAtomSize : 1; }
+        static int said;
+        if (!said) {
+            said = 1;
+            VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+            const VkMemoryPropertyFlags f = ai.memoryTypeIndex < mp.memoryTypeCount ? mp.memoryTypes[ai.memoryTypeIndex].propertyFlags : 0;
+            fprintf(stderr, "pica_vk: downloads (write-backs) in %s memory (type %u)%s\n", (f & hk) ? "cached" : "uncached", ai.memoryTypeIndex,
+                    !(f & hk) ? ": the GPU has no cached host memory for them (each is copied out whole before it is read)"
+                    : r->noncoherent ? (f & hc ? ", invalidated by hand (PWR_VK_DL_MEM test)" : ", not coherent: invalidated by hand before each is read") : "");
+        }
+    }
     if (vkAllocateMemory(dev, &ai, NULL, &r->mem) || vkBindBufferMemory(dev, r->buf, r->mem, 0)) return -1;
     if (vkMapMemory(dev, r->mem, 0, size, 0, (void **)&r->ptr)) return -1;
     r->size = size; r->used = 0; return 0;
+}
+/* the CPU is about to read [off, off + len) of a download ring the GPU wrote (its batch's fence waited for): from memory
+   that is not coherent, its cache lines are dropped first (rounded out to the atom, or to the end of the mapping) */
+static void dl_invalidate(VkDeviceMemory mem, VkDeviceSize mapped, VkDeviceSize off, VkDeviceSize len) {
+    const VkDeviceSize a = nc_atom ? nc_atom : 1, o = off / a * a, e = (off + len + a - 1) / a * a;
+    VkMappedMemoryRange mr = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = mem, .offset = o, .size = e >= mapped ? VK_WHOLE_SIZE : e - o };
+    vkInvalidateMappedMemoryRanges(dev, 1, &mr);
 }
 static void ring_free(Ring *r) {   /* (also a ring_init that failed part of the way) */
     if (r->ptr) vkUnmapMemory(dev, r->mem);
@@ -334,7 +370,8 @@ typedef struct { uint32_t addr, w, h; int fmt, depth; Img im; uint64_t hash; uin
                  int pending_clear; uint8_t clear_px[4], clear_st; Img down; int sub; uint32_t use_seq, frame_last, frames;
                  int read_back;
                  int fill_lazy; uint32_t fill_value, fill_width, fill_phase;
-                 int wb_pending, wb_set; const uint8_t *wb_ptr; int wb_scale; } Surf;   /* wb_scale: a depth download's scale */   /* a download not yet in guest memory: in set wb_set's ring */   /* read_back: a depth target whose bytes the game copies (GX), written back too */   /* clear_px: RGBA8, or float depth; clear_st: stencil;
+                 int wb_pending, wb_set; const uint8_t *wb_ptr; int wb_scale;
+                 VkDeviceSize dl_len; VkDeviceMemory wb_mem; VkDeviceSize wb_off, wb_len, wb_map; int wb_nc, wb_uc; } Surf;   /* wb_scale: a depth download's scale */   /* a download not yet in guest memory: in set wb_set's ring */   /* read_back: a depth target whose bytes the game copies (GX), written back too */   /* clear_px: RGBA8, or float depth; clear_st: stencil;
                                                                           down: guest-size copy for write-back when cur_scale > 1;
                                                                           sub: a depth window into a larger depth target (see depth_window);
                                                                           frames: game frames in a row it was drawn to, up to frame_last */
@@ -584,7 +621,14 @@ static void wb_complete(Surf *s) {
     BatchSet *b = &sets[s->wb_set];
     if (b->in_flight) { uint64_t f0 = prof_ns(); GX_WAIT("waiting for the GPU to finish an earlier batch (its set reused)", gx_fence_wait(&b->fence)); uint64_t d = prof_ns() - f0; g_prof_fence_ns += d; g_prof_wait_why[wb_why] += d; }
     s->wb_pending = 0;
-    surf_writeback(s, s->wb_ptr);
+    if (s->wb_nc) dl_invalidate(s->wb_mem, s->wb_map, s->wb_off, s->wb_len);
+    const uint8_t *src = s->wb_ptr;
+    if (s->wb_uc) {   /* uncached memory: read once, in order and whole (memcpy's wide loads), not a pixel at a time */
+        static uint8_t *bounce; static size_t cap;
+        if (s->wb_len > cap) { uint8_t *nb = realloc(bounce, (size_t)s->wb_len); if (nb) { bounce = nb; cap = (size_t)s->wb_len; } }
+        if (s->wb_len <= cap) { memcpy(bounce, s->wb_ptr, (size_t)s->wb_len); src = bounce; }
+    }
+    surf_writeback(s, src);
     g_prof_wb_ns += prof_ns() - t0;
 }
 /* every target with bytes not yet in guest memory over [start, end), but `except` */
@@ -774,6 +818,7 @@ static void alias_writeback(CopyAlias *a, int can_flush) {
     VkResult r = video_queue_submit(1, &cb_mat, mat_fence);
     if (r) return;
     GX_WAIT("waiting for the GPU to finish a copy", gx_fence_wait(&mat_fence)); vkResetFences(dev, 1, &mat_fence);
+    if (mat_buf.noncoherent) dl_invalidate(mat_buf.mem, mat_buf.size, 0, (VkDeviceSize)W * H * 4);
     /* image row j = memory row H - 1 - j (tex_upload's order); the copy wrote memory rows 0..ch-1, columns 0..cw-1 */
     static const uint8_t mx2[8] = { 0, 1, 4, 5, 16, 17, 20, 21 }, my2[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
     const uint8_t *src = mat_buf.ptr; uint8_t *base = g_mem + a->addr;
@@ -1921,7 +1966,7 @@ static void pica_vk_flush_(void) {
                 }
             }
             VkDeviceSize W = (VkDeviceSize)s->w * ds, H = (VkDeviceSize)s->h * ds;
-            s->dl_off = ring_alloc(&dlbuf, W * H * 5, 16);
+            s->dl_off = ring_alloc(&dlbuf, W * H * 5, 16); s->dl_len = W * H * 5;
             if (s->dl_off == UINT64_MAX) { fprintf(stderr, "pica_vk: download ring full, depth %08x not written back\n", s->addr); continue; }
             s->wb_scale = (int)ds;
             VkBufferImageCopy dc = { .bufferOffset = s->dl_off, .imageSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1 }, .imageExtent = { (uint32_t)W, (uint32_t)H, 1 } };
@@ -1932,7 +1977,7 @@ static void pica_vk_flush_(void) {
             }
             continue;
         }
-        s->dl_off = ring_alloc(&dlbuf, (VkDeviceSize)s->w * s->h * 4, 16);
+        s->dl_off = ring_alloc(&dlbuf, (VkDeviceSize)s->w * s->h * 4, 16); s->dl_len = (VkDeviceSize)s->w * s->h * 4;
         if (s->dl_off == UINT64_MAX) { fprintf(stderr, "pica_vk: download ring full, target %08x not written back\n", s->addr); continue; }
         VkImage from = s->im.img;
         if (cur_scale > 1 && s->down.img) {   /* higher internal resolution: filter down to the guest size first */
@@ -1962,6 +2007,7 @@ static void pica_vk_flush_(void) {
         Surf *s = &surfs[i];
         if (r || s->dl_off == UINT64_MAX) continue;
         s->wb_pending = 1; s->wb_set = cur_set; s->wb_ptr = dlbuf.ptr + s->dl_off;   /* an older pending download is out of date */
+        s->wb_mem = dlbuf.mem; s->wb_off = s->dl_off; s->wb_len = s->dl_len; s->wb_map = dlbuf.size; s->wb_nc = dlbuf.noncoherent; s->wb_uc = dlbuf.uncached;
     }
     static int sync = -1; if (sync < 0) sync = getenv("PWR_VK_SYNC") != NULL;
     if (sync) for (int i = 0; i < nsurf; i++) wb_complete(&surfs[i]);
