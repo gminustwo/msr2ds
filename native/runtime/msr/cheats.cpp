@@ -7,6 +7,7 @@
 // settings (GPU::ApplyMsrCheats).
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <thread>
 #include <algorithm>
@@ -490,6 +491,67 @@ void SyncPatches(u32 enabled) {
 
 } // namespace
 
+// For the log, ten times a second in play (2026-12-12, #118: the game "freezes" at times as a reserve tank is used, in a
+// Randovania seed; it went on drawing, and the log showed neither the tank nor the freeze): the missiles filled at once
+// from none, as the Missile Reserve Tank does, and Samus standing still for 5 s although the player keeps pressing
+// buttons, which is what a stuck game looks like (and, now and then, a player at a wall: the log only).
+// PWR_TEST_MISSILES=<s>:<n>: from that run time on, once she is in play, she has n missiles of each kind (tests).
+extern "C" { uint32_t input_buttons(void); int input_stick_active(void); int msr_overlay_visible(void); }   // input.c, overlay_host.cpp
+static void WatchSamus(double now) {
+    static double next = 0, still_since = 0;
+    static float x = 0, y = 0, missiles = -1;
+    static unsigned buttons = 0, presses = 0, reserves = 0, stuck = 0;
+    const unsigned held = input_buttons() | (input_stick_active() ? 1u << 31 : 0u);
+    presses += std::popcount(held & ~buttons);   // (each frame, so that short presses count)
+    buttons = held;
+    if (now < next) return;
+    next = now + .1;
+    const u32 entity = SamusEntity(), inventory = entity ? rd32(entity + C::EntityInventoryOffset) : 0;
+    const auto value = [](u32 at) {
+        float f;
+        const u32 w = rd32(at);
+        std::memcpy(&f, &w, 4);
+        return f;
+    };
+    if (!inventory || !Valid(entity + 0x100) || !msr_world_in_play() || msr_menu_live() || msr_gui_dialog() || msr_overlay_visible()) {
+        still_since = now;
+        presses = 0;
+        return;
+    }
+    if (static const char* test = std::getenv("PWR_TEST_MISSILES"); test) {
+        static const double began = now;
+        static bool done = false;
+        double at = 0;
+        float count = 0;
+        if (!done && std::sscanf(test, "%lf:%f", &at, &count) == 2 && now - began >= at) {
+            u32 w;
+            std::memcpy(&w, &count, 4);
+            for (const auto& refill : C::Refills)
+                if (const u32 current = ItemAddress(inventory, refill.current); current) wr32(current, w);
+            done = true;
+            std::fprintf(stderr, "test: PWR_TEST_MISSILES: %.0f of each\n", count);
+        }
+    }
+    const u32 at = ItemAddress(inventory, C::Refills[0].current);
+    const float count = at ? value(at) : -1.f;
+    if (missiles >= 0.f && missiles < 2.f && count >= 10.f && reserves++ < 50)
+        std::fprintf(stderr, "msr: missiles %.0f -> %.0f at once: the Missile Reserve Tank (or a recharge)\n", missiles, count);
+    missiles = count;
+    const float nx = value(entity + 0xFC), ny = value(entity + 0x100);
+    if (std::fabs(nx - x) > 2.f || std::fabs(ny - y) > 2.f) {
+        x = nx;
+        y = ny;
+        still_since = now;
+        presses = 0;
+    } else if (now - still_since >= 5. && presses >= 12 && stuck < 20) {   // (told again after 5 s more of it)
+        ++stuck;
+        std::fprintf(stderr, "msr: Samus hasn't moved for %.0f s at %.0f,%.0f though buttons were pressed %u times (held now: %08x); missiles %.0f, "
+                     "the HUD at %.0f%%: stuck, or at a wall\n", now - still_since, x, y, presses, buttons, count, msr_gui_hud_alpha() * 100.f);
+        still_since = now;
+        presses = 0;
+    }
+}
+
 // The energy/Aeion heap scan in the background: 0 idle, 1 running, 2 done (found[] holds what it found).
 struct HeapScan {
     std::atomic<int> state{0};
@@ -505,6 +567,7 @@ extern "C" void msr_cheats_frame(double now) {
     SyncPatches(enabled);
     if (!Valid(C::GamePointer)) return;
     SuitFrame(now);
+    WatchSamus(now);
 
     // Energy and Aeion: their components, found again once an area load has replaced them.
     bool missing = false;
