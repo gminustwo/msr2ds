@@ -2573,7 +2573,7 @@ int video_frame(void) {
             }
             input_key(e.key.keysym.sym, e.type == SDL_KEYDOWN); break;
         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: {
-            if (e.type == SDL_MOUSEBUTTONDOWN) msr_input_device(0, 0);
+            if (e.type == SDL_MOUSEBUTTONDOWN) { if (e.button.which == SDL_TOUCH_MOUSEID) msr_input_touch(); else msr_input_device(0, 0); }
             int down = e.type == SDL_MOUSEMOTION ? (e.motion.state & SDL_BUTTON_LMASK) != 0 : e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT;
             int mx = e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, my = e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y;
             int inside = rb.on && rb.w >= 1 && rb.h >= 1 && mx >= rb.x && mx < rb.x + rb.w && my >= rb.y && my < rb.y + rb.h;
@@ -2608,7 +2608,7 @@ int video_frame(void) {
     stage_set(STAGE_MAIN, "reading the screens (the bottom screen's read-back)");
     if (opt_layout == L_AUTO) auto_update(now_s(), bottom_click);
     mouse_frame(rt);
-    msr_touch_controls_frame(msr_world_in_play(), msr_overlay_visible());   /* (#110: shown in play) */
+    msr_touch_controls_frame(msr_touch_mode(), msr_overlay_visible(), ww, wh);   /* (#110, #114) */
     {   /* touch navigation: the left stick steps or glides; the game's input comes back once nothing is held */
         float sx = 0, sy = 0;
         if (gc) { sx = pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f; sy = -pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f; }

@@ -63,7 +63,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Steamdeck preset mode to get 60fps performance
 - Skip the launcher (off by default): straight into the game, with Quit to the launcher in the game's menu
 - Dual-screen handhelds such as the AYN Thor: the bottom screen on the second display (off by default; Android, and Linux in gamescope)
-- Touch controls on phones (Android): a circle pad and buttons on the screen, shown when you touch it
+- Touch controls on phones (Android): a circle pad and buttons on the screen, shown when you touch it; tap the title to start, and the menus' own buttons, files and tabs to use them
 - Sharp interface (off by default): the game's menus, HUD and text with sharp pixels at high resolutions
 - Discord Rich Presence: your Discord profile shows the area you're in and the Metroids left (on by default; a switch on the Game tab turns it off)
 - Bug reports from the REPORT tab (in the launcher and in the game's menu), sent to Issues with the log of the session you choose
@@ -196,8 +196,10 @@ The app is `msr2ds-<version>-android-arm64.apk` on the
 [releases page](../../releases/latest) (its source is in `native/android`, see
 [Android app](#android-app)). It needs Android 10 or newer on a 64-bit ARM
 device with Vulkan 1.1 or newer. A controller or keyboard plays best; on a phone,
-touch controls show in play once you touch the screen (HUD tab, **Touch
-controls**: Auto, On or Off). The app can't build the native code itself, so a
+tap the title to start, and touch controls show once you touch the screen (HUD
+tab, **Touch controls**: Auto, On or Off): all of them in play, A, B, the D-pad,
+Start and Menu in the game's menus, whose files, tabs and buttons can be tapped
+too. The app can't build the native code itself, so a
 PC builds it for the app:
 
 1. In the launcher on a PC, with your game file chosen: Game tab, **Build for
@@ -452,8 +454,8 @@ same `settings.ini`; LB and RB switch tabs.
   screen fills the window; its bars and background reach the edges, its
   buttons, text and columns keep their shape, and the map fills its width,
   showing more of the area); title menu background; **Touch controls** (Auto,
-  the default: shown in play once you touch the screen, hidden when a controller
-  or the keyboard is used; On; Off).
+  the default: shown once you touch the screen, hidden when a controller or the
+  keyboard is used; On; Off).
 - **Controls:** every 3DS control with its key and controller button: select one
   and press the new key or button (Esc cancels). See [Controls](#controls).
 - **Mods:** game mods (see [Game mods and Randovania](#game-mods-and-randovania)).

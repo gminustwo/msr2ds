@@ -2146,8 +2146,8 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 row("Touch controls");
                 player_changed |= ImGui::Combo("##touchcontrols", &p.touch_controls, TouchNames.data(),
                                                static_cast<int>(TouchNames.size()));
-                Note("A circle pad and buttons on the screen in play. Auto shows them once you touch the screen and "
-                     "hides them when a controller or the keyboard is used.");
+                Note("A circle pad and buttons on the screen in play, fewer of them in the game's menus. Auto shows them "
+                     "once you touch the screen and hides them when a controller or the keyboard is used.");
                 ImGui::BeginDisabled(original);
             }
 #endif
