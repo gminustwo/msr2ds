@@ -723,6 +723,16 @@ compiler crashed building it: a `pica_vk: pipeline creation failed`, then SIGSEG
   (to try the rewritten loop on a phone), `=0` leaves it out elsewhere. Mesa's Turnip on the same GPUs (a GPU driver the
   player installed, below) has its own compiler and builds it in.
 
+**The game at once on Android (#100, 2026-12-12).** The app's launcher and game are each a start of the app: Play ends the
+launcher's process and starts the app again with the game's arguments (`RelaunchActivity`), and a front end that counts
+play time lost the game there. With Skip the launcher on, or from the app's Play shortcut (`res/xml/shortcuts.xml`,
+`PlayActivity`, `--direct`), `msr_launcher_play_args` makes the game's arguments and the game runs in the app's first
+process. The launcher opens in its place when the game cannot start yet, once for each newer release, and when the last
+such start ended within 15 s (`user/msr/started-without-launcher.txt` is still there: a crash there ends the app, and
+nobody else could open the launcher). `--started-by=` tells the game, through its Restart too. The look at the releases
+is the app's own request (`msr_android_http`): Android has no curl, and until then no update was ever offered there.
+The menu's settings are written as the app goes to the background, since swiping an app away ends it without a word.
+
 **A GPU driver the player installs (Android, #58, #66, 2026-11-18).** On an Adreno GPU the launcher's Game tab has a GPU
 driver: an Adreno driver package as Azahar, Eden and other emulators take them (a `.zip` with `meta.json`, whose
 `libraryName` is the driver's library, and the libraries; Mesa's Turnip and the like). Its Install button opens the

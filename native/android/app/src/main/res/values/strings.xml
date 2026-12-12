@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">msr-native</string>
+    <string name="shortcut_play">Play</string>
+    <string name="shortcut_play_long">Play without the launcher</string>
 </resources>

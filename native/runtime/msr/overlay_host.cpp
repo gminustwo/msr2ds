@@ -442,8 +442,22 @@ static bool SteamDeck() {
 #endif
 }
 
+#ifdef __ANDROID__
+// The app goes to the background: what was changed in the menu is written now. A phone's player leaves the app and swipes
+// it away, which ends the process without a word, and the launcher wrote its settings only at Play and Quit (2026-12-12:
+// a switch turned on there was off again at the next start). A watch, since SDL holds this thread from the event on.
+extern "C" int msr_launcher_moving(void);   // launcher.cpp: the user folder went to another place, with the settings
+static int SDLCALL SaveInBackground(void*, SDL_Event* e) {
+    if (e->type == SDL_APP_WILLENTERBACKGROUND && O().Visible() && !msr_launcher_moving()) msr_settings_save();
+    return 1;
+}
+#endif
+
 extern "C" void msr_overlay_start(int fullscreen, int resolution, int vsync, int volume, int aniso, int fsr,
                                   int power_saving) {
+#ifdef __ANDROID__
+    SDL_AddEventWatch(SaveInBackground, nullptr);
+#endif
     launched.fullscreen = fullscreen != 0;
     launched.resolution = resolution;
     launched.vsync = vsync != 0;

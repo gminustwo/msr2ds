@@ -84,7 +84,7 @@ struct PlayerSettings {
     /// msr-native: 3DS mode, from the game's next start (Presentation::original). Never on by default, and no preset
     /// turns it on.
     bool original_3ds = false;
-    /// msr-native (not the Android app): the launcher's Skip the launcher. Started on its own, the program plays at
+    /// msr-native: the launcher's Skip the launcher. Started on its own, the program plays at
     /// once (as msr-native-direct); the launcher still opens when the game can't start, a newer release waits, the game
     /// crashed or its menu's Quit to the launcher asked (native/runtime/msr/launcher.cpp). Off by default.
     bool skip_launcher = false;

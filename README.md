@@ -146,7 +146,9 @@ macOS the launcher makes it once the native code is built:
 launcher**, and the launcher opens by itself when the game can't start yet (no
 game file, or the native code needs building), when the game crashed, or when an
 update is ready to install. `msr-native --launcher` always opens the launcher.
-(Not in the Android app.)
+In the Android app, **Skip the launcher** works the same, and so does the app's
+**Play** shortcut (hold the app's icon; drag it to the home screen, or add it to
+a frontend that takes apps' shortcuts). The game's Quit then closes the app.
 
 **Updates:** when a newer release is out, the Game tab says so when the launcher
 starts. Started without the launcher, the game looks while you play, and the
@@ -218,8 +220,9 @@ folder on the device, and so are game mods (`mods/game`) and texture packs
 (`mods/textures`, see [Your files](#your-files)). For saves from a 3DS (a
 Checkpoint or JKSM backup) or another emulator (Azahar, Citra, Lime3DS), copy its
 save folder anywhere into the user folder, then press **Find saves** on the
-launcher's Game tab. The app has no in-app update: install a newer APK over it,
-and the user folder stays.
+launcher's Game tab. When a newer release is out, the Game tab says so and opens
+its page: download the APK there and open it. Android installs it over the one
+you have, and the user folder stays.
 
 **On the SD card.** The launcher's Game tab has a **User folder** row: **Move to
 the SD card** moves the whole user folder (game file, native code, saves,

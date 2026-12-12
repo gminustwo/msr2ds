@@ -38,7 +38,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- the Play shortcut's (#100): the game at once; a task of its own, so that the game's is left as it is -->
+        <activity
+            android:name=".PlayActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- the user folder in the system's Files app and file pickers (#109: phones keep Android/data from other apps) -->
         <provider
