@@ -344,6 +344,37 @@ static void barrier_all(VkCommandBuffer cb, VkPipelineStageFlags src, VkAccessFl
     VkMemoryBarrier b = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = sa, .dstAccessMask = da };
     vkCmdPipelineBarrier(cb, src, dst, 0, 1, &b, 0, NULL, 0, NULL);
 }
+/* Done words (#117, from Nikguy321): a word the GPU writes at the end of each batch, and of each read-back of the bottom
+   screen, so that the checks which must never wait (pica_vk_sync_ready at the VBlank, pica_vk_bottom_pixels) ask the
+   driver about a fence only once the GPU has got that far. Turnip before Mesa 26.3 (e984ef29, "tu/kgsl: Prevent
+   indefinite wait times for 0 timeout waits") turns vkGetFenceStatus into a KGSL wait with no timeout, which KGSL takes
+   as one without end: the check then waited for the GPU at every VBlank, holding the GSP's lock (on an AYN Thor at 5x
+   6.5 ms each, 51 of 60 FPS; 0.03 ms and 56 with the words, the GPU's own limit there). The fence stays the guarantee.
+   Every Turnip gets them (its builds name no Mesa version that tells); PWR_VK_DONE_WORDS=0 / 1: none, or on any driver.
+   A word has 64 bytes to itself, filled whole: Turnip is slower at a part of a cache line. */
+#define DONE_SIZE 64u
+#define NDONE (NSETS + NSCAN_CB)
+static Ring done_ring; static int done_words;
+static uint32_t done_no[NDONE], scan_done_seq;   /* the number each is to hold: the batch's, or the read-back's */
+static int done_reached(int slot) { return !done_words || *(volatile const uint32_t *)(const void *)(done_ring.ptr + DONE_SIZE * (unsigned)slot) == done_no[slot]; }
+/* into the commands, after all the earlier ones; the caller's barrier from the transfer stage to the host follows */
+static void done_write(VkCommandBuffer cb, int slot, uint32_t v) {
+    if (!done_words) return;
+    barrier_all(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdFillBuffer(cb, done_ring.buf, DONE_SIZE * (VkDeviceSize)slot, DONE_SIZE, v);
+    done_no[slot] = v;
+}
+static void done_init(void) {
+    const char *e = getenv("PWR_VK_DONE_WORDS");
+    /* (a Turnip build that calls itself Qualcomm's driver: that one's versions are 512 and up) */
+    const int turnip = g_vk_driver_id == VK_DRIVER_ID_MESA_TURNIP ||
+                       (g_vk_driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VK_VERSION_MAJOR(g_vk_driver_version) < 100);
+    if (!(e ? atoi(e) != 0 : turnip)) return;
+    if (ring_init(&done_ring, DONE_SIZE * NDONE, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0)) { ring_free(&done_ring); return; }
+    memset(done_ring.ptr, 0, DONE_SIZE * NDONE);   /* (batches and read-backs count from 1) */
+    done_words = 1;
+    fprintf(stderr, "pica_vk: fences asked about only once the GPU has written its word (#117)\n");
+}
 static void to_general(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect) {
     VkImageMemoryBarrier b = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -670,7 +701,7 @@ void pica_vk_sync_ready(void) {
     if (state != 1) return;
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];
-        if (s->wb_pending && (!sets[s->wb_set].in_flight || gx_fence_done(sets[s->wb_set].fence))) wb_complete(s);
+        if (s->wb_pending && (!sets[s->wb_set].in_flight || (done_reached(s->wb_set) && gx_fence_done(sets[s->wb_set].fence)))) wb_complete(s);
     }
 }
 void pica_vk_alias_discard(uint32_t start, uint32_t end);
@@ -1686,6 +1717,7 @@ static int init(void) {
     cb_up = cb_part[0][0]; cb_draw = cb_part[0][1];
     if (vkCreateFence(dev, &fi, NULL, &mat_fence)) return -1;
     for (int k = 0; k < NSCAN_CB; k++) if (vkCreateFence(dev, &fi, NULL, &scan_fences[k])) return -1;
+    done_init();
     VkCommandBufferAllocateInfo sai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
     if (vkAllocateCommandBuffers(dev, &sai, &cb_mat)) return -1;
     for (int k = 0; k < NSCAN_CB; k++) if (vkAllocateCommandBuffers(dev, &sai, &cb_scans[k])) return -1;
@@ -2046,6 +2078,7 @@ static void pica_vk_flush_(void) {
         VkBufferImageCopy cp = { .bufferOffset = s->dl_off, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { s->w, s->h, 1 } };
         vkCmdCopyImageToBuffer(cb_draw, from, VK_IMAGE_LAYOUT_GENERAL, dlbuf.buf, 1, &cp);
     }
+    done_write(cb_draw, cur_set, batch_no);
     barrier_all(cb_draw, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     end_uploads();
     if (sets[cur_set].qp) vkCmdWriteTimestamp(cb_draw, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, sets[cur_set].qp, 1);
@@ -2235,6 +2268,7 @@ int pica_vk_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
             barrier_all(cb_scan, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             VkBufferImageCopy cp = { .bufferOffset = 0, .bufferRowLength = 240, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { 240, 320, 1 } };
             vkCmdCopyImageToBuffer(cb_scan, rb_img.img, VK_IMAGE_LAYOUT_GENERAL, rb_buf[sc].buf, 1, &cp);
+            done_write(cb_scan, NSETS + sc, ++scan_done_seq);
             barrier_all(cb_scan, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
             rb_pending[sc] = 1; rb_addr[sc] = out;
         }
@@ -2256,7 +2290,7 @@ void pica_vk_scan_lock(int on) { if (on) pthread_mutex_lock(&scan_lock); else pt
    0 when there is none (then guest memory has them: the CPU copy ran) */
 int pica_vk_bottom_pixels(uint32_t addr, uint8_t *out) {
     pthread_mutex_lock(&scan_lock);
-    for (int i = 0; i < NSCAN_CB; i++) if (scan_used[i] && rb_pending[i] && vkGetFenceStatus(dev, scan_fences[i]) == VK_SUCCESS) rb_harvest(i);
+    for (int i = 0; i < NSCAN_CB; i++) if (scan_used[i] && rb_pending[i] && done_reached(NSETS + i) && vkGetFenceStatus(dev, scan_fences[i]) == VK_SUCCESS) rb_harvest(i);
     int k = rb_last_addr[0] == addr && rb_last_seq[0] ? 0 : rb_last_addr[1] == addr && rb_last_seq[1] ? 1 : -1;
     if (k < 0) k = rb_last_seq[0] > rb_last_seq[1] ? 0 : rb_last_seq[1] ? 1 : -1;
     if (k >= 0 && rb_last_seq[k]) {
