@@ -53,7 +53,9 @@ extern int g_input_none;
 #define TOP_W 400
 #define BOT_W 320
 #define SCR_H 240
-#define MAX_IMAGES 8
+/* the most swapchain images taken: drivers make at least what is asked, some more (3DNewLand #11: a Mali-G52's made more
+   than 8); every one can be acquired, so all are taken */
+#define MAX_IMAGES 32
 
 static SDL_Window *win;
 static VkInstance inst;
@@ -834,7 +836,16 @@ static int create_swapchain(void) {
     }
     if (old) vkDestroySwapchainKHR(dev, old, NULL);
     pw_attach();
-    sc_count = MAX_IMAGES; VK(vkGetSwapchainImagesKHR(dev, swap, &sc_count, sc_images));
+    /* how many the driver made first (it may make more than asked); "more than there was room for" (VK_INCOMPLETE)
+       was taken as a failure before, and the window never opened (3DNewLand #11) */
+    sc_count = 0; VK(vkGetSwapchainImagesKHR(dev, swap, &sc_count, NULL));
+    if (sc_count > MAX_IMAGES || !sc_count) {
+        fprintf(stderr, "video: the swapchain has %u images (%u asked, at least %u, at most %u): room for %d\n", sc_count, n,
+                caps.minImageCount, caps.maxImageCount, MAX_IMAGES);
+        snprintf(init_error, sizeof init_error, "the swapchain has %u images, room for %d", sc_count, MAX_IMAGES);
+        return -1;
+    }
+    VK(vkGetSwapchainImagesKHR(dev, swap, &sc_count, sc_images));
     {   /* what the presentation waits on (main.c's "presenting waits" line) */
         static const char *pm[4] = { "immediate", "mailbox", "FIFO", "FIFO relaxed" };
         char hdr[96] = ", SDR";   /* the picture as it is sent: HDR in use, and at what brightness (the settings, else the display's) */
@@ -844,7 +855,7 @@ static int create_swapchain(void) {
                      ci.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? "HDR10" : "scRGB", pk > 0 ? pk : disp_peak, pp > 0 ? pp : disp_paper,
                      pk > 0 || pp > 0 ? "" : ": the display's");
         }
-        fprintf(stderr, "video: swapchain %ux%u, %u images (at least %u), %s%s\n", sc_extent.width, sc_extent.height, sc_count, caps.minImageCount,
+        fprintf(stderr, "video: swapchain %ux%u, %u images (%u asked, at least %u), %s%s\n", sc_extent.width, sc_extent.height, sc_count, n, caps.minImageCount,
                 (unsigned)ci.presentMode < 4 ? pm[ci.presentMode] : "other", hdr);
     }
     sc_bgra = sc_format == VK_FORMAT_B8G8R8A8_UNORM || sc_format == VK_FORMAT_B8G8R8A8_SRGB;
@@ -2329,7 +2340,9 @@ static int bottom_build(void) {   /* the surface's swapchain, from bo.window (0:
     queue_acquire(); vk_wait_device(dev); queue_release();
     if (vkCreateSwapchainKHR(dev, &ci, NULL, &bo.swap) != VK_SUCCESS) { bo.swap = old; fprintf(stderr, "video: bottom display: no swapchain\n"); return -1; }
     if (old) vkDestroySwapchainKHR(dev, old, NULL);
-    bo.count = MAX_IMAGES; vkGetSwapchainImagesKHR(dev, bo.swap, &bo.count, bo.images);
+    bo.count = 0; vkGetSwapchainImagesKHR(dev, bo.swap, &bo.count, NULL);   /* (how many first, as create_swapchain) */
+    if (!bo.count || bo.count > MAX_IMAGES) { fprintf(stderr, "video: bottom display: %u swapchain images, room for %d\n", bo.count, MAX_IMAGES); return -1; }
+    if (vkGetSwapchainImagesKHR(dev, bo.swap, &bo.count, bo.images) != VK_SUCCESS) { fprintf(stderr, "video: bottom display: no swapchain images\n"); return -1; }
     if (!bo.sem_acquire) {
         VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
         vkCreateSemaphore(dev, &si, NULL, &bo.sem_acquire);
