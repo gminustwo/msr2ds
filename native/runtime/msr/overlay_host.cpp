@@ -55,6 +55,8 @@ int video_pad_connected(void);
 int video_pad_any_held(void);
 unsigned video_pad_combo_held(void);
 void dsp_set_volume(float volume);
+void dsp_set_directsound(int on);
+int dsp_take_directsound_new(void);
 void main_set_frame_rate(int fps);
 void main_set_power_saving(int on);
 void main_exit(int code);
@@ -453,6 +455,7 @@ extern "C" void msr_overlay_start(int fullscreen, int resolution, int vsync, int
     launched.performance_options = true;
     // read from settings.ini by textures.cpp as the packs start, in the game; the launcher's is the same file
     launched.texture_detail = launched.texture_detail_running = TextureDetail(MsrIni::File(msr_settings_file()));
+    dsp_set_directsound(MsrIni::File(msr_settings_file()).Bool("native", "audio_directsound", false));   // (dsp.c: audio_watch)
     // the launcher gives the game --renderer as settings.ini has it, and takes it for its own window
     launched.renderer = launched.renderer_running = Renderer(MsrIni::File(msr_settings_file()));
 #ifdef MSR_OPENGL
@@ -686,6 +689,11 @@ extern "C" int msr_overlay_event(const SDL_Event* e, float sx, float sy) {
 
 /// Each presented frame, before drawing: the game's frame count (the FPS counter) and the overlay's actions.
 extern "C" void msr_overlay_frame(void) {
+    if (dsp_take_directsound_new()) {   // the sound output fell behind in this session: the next one starts with the other
+        MsrIni::File file(msr_settings_file());
+        file.SetBool("native", "audio_directsound", true);
+        if (!file.Save()) std::fprintf(stderr, "msr: could not save the sound output\n");
+    }
     using Kind = MSR::OverlayAction::Kind;
     MSR::FrameRate::game_frames.store(g_gsp_top_swaps, std::memory_order_relaxed);
     if (!launcher_mode) msr_report_tick();   // the REPORT tab's state, as its worker left it (launcher.cpp)
