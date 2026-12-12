@@ -928,13 +928,36 @@ static uint32_t wait_n(KThread *t, uint32_t *hs, int n, int all, int64_t ns, int
 /* ---- threads ---- */
 typedef struct { KThread *t; } ThreadStart;
 
+/* A thread that has finished leaves its slot (its index: scheduling, its thread-local storage) to the next one, as on the
+   3DS, where 32 is how many may live at once. Up to 2.5.7 each kept its slot for good, so a game that starts threads as
+   it plays ended at the 33rd of a session (3DNewLand #22, entering a level). Samus Returns makes 13 as it boots and none
+   seen since (a file loaded, the last save, a teleport). The finished one's KThread stays allocated (about 1 KB): handles to it, and its host thread on its way out, may
+   still read it. PWR_THREAD_LOG=1 logs each thread made; PWR_TEST_THREADS=<n>: fewer slots, PWR_TEST_THREADS_KEPT=1:
+   kept for good as before (tests). */
 static KThread *new_thread(void) {
-    for (int i = 0; i < MAX_THREADS; i++) if (!threads[i]) {
+    static int slots = 0, kept, made;
+    if (!slots) {
+        const char *e = getenv("PWR_TEST_THREADS");
+        slots = e ? atoi(e) : MAX_THREADS; if (slots < 1 || slots > MAX_THREADS) slots = MAX_THREADS;
+        kept = getenv("PWR_TEST_THREADS_KEPT") != NULL;
+    }
+    for (int i = 0; i < slots; i++) if (!threads[i] || (threads[i]->finished && !kept)) {
+        const int again = threads[i] != NULL;
         KThread *t = calloc(1, sizeof *t); t->index = i; threads[i] = t;
+        if (again) memset(g_mem + VA_TLS + 0x200u * (uint32_t)i, 0, 0x200u);   /* (a new thread's storage is clear) */
         t->obj = k_alloc(KO_THREAD); t->obj->thread = t; t->handle = k_new_handle(t->obj);
+        made++;
+        static int log_it = -1; if (log_it < 0) log_it = getenv("PWR_THREAD_LOG") != NULL;
+        if (log_it) {
+            int live = 0; for (int k = 0; k < MAX_THREADS; k++) live += threads[k] && !threads[k]->finished;
+            fprintf(stderr, "kernel: thread %d of the session in slot %d%s, %d live\n", made, i, again ? " (used before)" : "", live);
+        }
         return t;
     }
-    fprintf(stderr, "kernel: too many threads\n"); abort();
+    fprintf(stderr, "kernel: too many threads (%d slots, %d threads made in this session)\n", slots, made);
+    pthread_mutex_unlock(&K);   /* (the report takes it, and nothing after this needs it) */
+    k_hang_report();            /* what each one is doing */
+    abort();
 }
 
 static void thread_finish(KThread *t) {
@@ -1682,13 +1705,15 @@ typedef struct {   /* an object in the state */
     uint32_t type, refs, signaled, reset_type; int32_t count, max, owner, lock_count, thread; uint32_t addr, size;
 } ObjRec;
 
+/* the slot of the thread an object names: -1 none, -2 a finished one whose slot another thread has now (new_thread) */
+static int32_t ks_slot(const KThread *t) { return !t ? -1 : threads[t->index] == t ? t->index : -2; }
 void k_state_save_objects(SBuf *b) {
     k_lock();
     sb_u32(b, ks_n);
     for (uint32_t i = 0; i < ks_n; i++) {   /* fs_session_save may name no new objects: the count stays */
         KObject *o = ks_objs[i];
         ObjRec r = { (uint32_t)o->type, (uint32_t)o->refs, (uint32_t)o->signaled, (uint32_t)o->reset_type, o->count, o->max,
-                     o->owner ? o->owner->index : -1, o->lock_count, o->thread ? o->thread->index : -1, o->addr, o->size };
+                     ks_slot(o->owner), o->lock_count, ks_slot(o->thread), o->addr, o->size };
         SB(b, r);
         const char *name = k_session_name(o); uint32_t len = (uint32_t)strlen(name);
         sb_u32(b, len); sb_put(b, name, len);
@@ -1764,7 +1789,9 @@ int k_state_load(SRd *r) {
     for (uint32_t i = 0; i < ks_n; i++) {   /* the objects' threads */
         KObject *o = ks_objs[i];
         o->owner = ks_owner[i] >= 0 && ks_owner[i] < MAX_THREADS ? threads[ks_owner[i]] : NULL;
+        static KThread gone = { .finished = 1 };   /* (ks_slot's -2: a wait for it is over at once) */
         if (ks_thread[i] >= 0 && ks_thread[i] < MAX_THREADS) o->thread = threads[ks_thread[i]];
+        else if (ks_thread[i] == -2) o->thread = &gone;
     }
     memset(timers, 0, sizeof timers);
     uint32_t ntm = sr_u32(r);
