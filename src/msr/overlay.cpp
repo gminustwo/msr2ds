@@ -1408,7 +1408,7 @@ void Overlay::DrawGameMods(const std::function<void()>& default_focus) {
                                   default_focus);
     ImGui::EndChild();
 
-#ifndef __ANDROID__   // msr-native's Android app: the folder above, reached from a PC over USB
+#if !defined(__ANDROID__) && !defined(__SWITCH__)   // msr-native's Android app: the folder above, reached from a PC over USB
     if (ImGui::Button("Open the mods folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::GameModsFolder);
     }
@@ -1449,7 +1449,7 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
                                   OverlayAction::Kind::TexturePackDown, default_focus);
     ImGui::EndChild();
 
-#ifndef __ANDROID__   // msr-native's Android app: the folder above, reached from a PC over USB
+#if !defined(__ANDROID__) && !defined(__SWITCH__)   // msr-native's Android app: the folder above, reached from a PC over USB
     if (ImGui::Button("Open the texture packs folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::ModsFolder);
     }
@@ -1676,7 +1676,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     };
     // msr-native's Skip the launcher (PlayerSettings::skip_launcher): the launcher's, under Play
     const auto skip_row = [&] {
-#ifdef MSR_NATIVE
+#if defined(MSR_NATIVE) && !defined(__SWITCH__)   // (the Switch's game cannot go back to it)
         row("Skip the launcher");
         player_changed |= OnOff("##skiplauncher", &p.skip_launcher);
         Note("From the next start, msr-native goes straight into the game. Quit to the launcher in the game's menu "
@@ -1784,6 +1784,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                       "code): " + l.folder + ". Copy files in with the Files app (msr2ds is among its places, beside "
                       "Downloads), or from a PC over USB: Android/data/io.github.gminustwo.msrnative/files/user.")
                          .c_str());
+#elif defined(__SWITCH__)
+                Note("The user folder (saves, settings, game mods, texture packs, the game file and the native code) is "
+                     "switch/msr-native/user on the SD card.");
 #else
                 if (ImGui::Button("Open the user folder", button)) {
                     Act(OverlayAction::Kind::LauncherFolder);
@@ -2490,6 +2493,15 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         }
     } else if (!l.can_build) {
         // msr-native's Android app: the native code comes from a PC (its launcher's Build for Android)
+#ifdef __SWITCH__
+        if (l.code != Code::Ready) {
+            ImGui::PushTextWrapPos(0.f);
+            Note("Build it on a PC: in msr2ds for Windows or Linux, choose the same game file and click Build for "
+                 "Android on its Game tab (the Switch runs the same code). Copy the recomp-android folder it makes (in "
+                 "its user/msr folder) to the SD card's switch/msr-native/user/msr folder, then start msr2ds again.");
+            ImGui::PopTextWrapPos();
+        }
+#else
         if (l.code != Code::Ready) {
             ImGui::PushTextWrapPos(0.f);
             Note("Build it on a PC: in msr-native for Windows or Linux, choose the same game file and click Build for "
@@ -2497,6 +2509,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                  "this app's user/msr folder, shown below.");
             ImGui::PopTextWrapPos();
         }
+#endif
     } else {
         ImGui::BeginDisabled(l.game.empty() || !l.game_note.empty());
         if (ImGui::Button(l.code == Code::Missing ? "Build the native code" : "Rebuild the native code", {width, 0.f})) {
@@ -2636,7 +2649,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                 Act(OverlayAction::Kind::LauncherImportCancel);
             }
         } else {
-#ifdef __ANDROID__   // msr-native's Android app: no dialogs or folders to open; Find saves looks in the user folder (#76)
+#if defined(__ANDROID__) || defined(__SWITCH__)   // msr-native's Android app: no dialogs or folders to open; Find saves looks in the user folder (#76)
             ImGui::BeginDisabled(l.saves == Saves::Searching);
             if (ImGui::Button("Find saves###saves_a", {-FLT_MIN, 0.f})) {
                 Act(OverlayAction::Kind::LauncherImportSaves);
@@ -2668,6 +2681,9 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
 #ifdef __ANDROID__
                 Note("From a 3DS (a Checkpoint or JKSM backup) or another emulator (Azahar, Citra, Lime3DS): copy "
                      "its save folder anywhere into the user folder over USB, then Find saves.");
+#elif defined(__SWITCH__)
+                Note("From a 3DS (a Checkpoint or JKSM backup) or another emulator (Azahar, Citra, Lime3DS): copy "
+                     "its save folder anywhere into switch/msr-native/user on the SD card, then Find saves.");
 #else
                 Note(("From a 3DS or another emulator: copy its profile0, profile1 and profile2 folders into " +
                       l.saves_folder + ".").c_str());
@@ -2905,6 +2921,9 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
         Note("Bug reports go on msr2ds's GitHub Issues, with the log of the play session where the problem happened. "
              "The button opens the bug report form in your browser. The logs are in the user folder's logs folder "
              "(Android/data/io.github.gminustwo.msrnative/files/user/logs): attach the one from that session.");
+#elif defined(__SWITCH__)
+        Note("Bug reports go on msr2ds's GitHub Issues (github.com/gminustwo/msr2ds/issues), with the log of the "
+             "play session where the problem happened: switch/msr-native/user/logs on the SD card, each named by its date and time.");
 #else
         Note("Bug reports go on msr2ds's GitHub Issues, with the log of the play session where the problem happened. "
              "The button opens the bug report form in your browser and the logs folder: drag the log of that session "

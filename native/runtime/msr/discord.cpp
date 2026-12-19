@@ -25,7 +25,7 @@
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
-#elif !defined(__ANDROID__)
+#elif !defined(__ANDROID__) && !defined(__SWITCH__)
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -83,7 +83,7 @@ std::string ScenarioOf(const char* path) {
     return std::string(slash + 1) == name + ".pkg" ? name : std::string{};
 }
 
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
 
 // The game's own names for the areas: its English text table (system/localization/us_english.txt, "BTXT": a key, then
 // its UTF-16 text, each ended by a zero), read once in the game; the launcher and a table without them keep AreaNames.
@@ -457,7 +457,7 @@ void Change(const std::function<void(Wanted&)>& edit) {
     wake.notify_one();
 }
 
-#endif // !__ANDROID__
+#endif // !__ANDROID__ && !__SWITCH__
 
 } // namespace
 
@@ -466,7 +466,7 @@ extern "C" const char* msr_scenario_area(const char* scenario) {
     return area < 0 ? nullptr : AreaNames[area];
 }
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__SWITCH__)
 extern "C" void msr_discord_start(int) {}
 extern "C" void msr_discord_hold(int) {}
 extern "C" void msr_discord_scenario(const char*) {}

@@ -29,6 +29,7 @@ body:
         - Linux, ARM64 (the AppImage)
         - macOS, Apple Silicon
         - Android (the APK)
+        - Nintendo Switch (the .nro)
         - Built from source
     validations:
       required: true
@@ -63,6 +64,7 @@ body:
         - **Steam Deck / Linux**: `~/.local/share/msr-native/user/logs`, or `user/logs` beside the AppImage if you made a `user` folder there
         - **macOS**: `~/Library/Application Support/msr-native/user/logs`
         - **Android**: `Android/data/io.github.gminustwo.msrnative/files/user/logs` (if the game didn't start at all, `launcher.log` in the `user` folder too)
+        - **Nintendo Switch**: `switch/msr-native/user/logs` on the SD card
 
         It lists your settings, your PC, the frame rate every 30 seconds, the areas loaded, and what the game was doing in a freeze or a crash. Your home folder is written as `%USERPROFILE%` or `~`, so you can attach it as it is.
       placeholder: "Drop msr-native_<date>_<time>.log here"

@@ -248,6 +248,22 @@ driver. If the game closes while starting with a driver, the launcher goes back
 to **System driver**; if it closes later or draws wrongly, choose **System
 driver** yourself.
 
+### On Switch (homebrew)
+
+**Very experimental:** it has only been run in an emulator so far, never on a real Switch, and it ran far below full
+speed there. It needs a Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu from.
+
+1. Unzip `msr2ds-<version>-switch.zip` to the top of the SD card: it makes `switch/msr-native/msr-native.nro`.
+2. On a PC, with your game file chosen: GAME tab, **Build for Android** (a few minutes). The Switch runs the same code.
+3. Copy your game file to `switch/msr-native/user` on the SD card, and the PC's `user/msr/recomp-android` folder to
+   `switch/msr-native/user/msr`.
+4. Hold **R** while starting any game, until the homebrew menu opens, and choose msr2ds there. Started from the album,
+   the homebrew menu has too little memory for it.
+
+The first start takes a while (it compiles its shaders). It starts at 2x resolution and 30 FPS; the settings change it.
+Restart and Quit go back to the HOME menu. It has no online co-op, in-app updates or bug report sign-in: for a new
+version, copy the new `.nro` over the old one.
+
 ## Your files
 
 Everything goes in the user folder (**Open the user folder** on the Game tab):
@@ -714,6 +730,7 @@ report one problem per issue. What to have at hand:
   - macOS: `~/Library/Application Support/msr-native/user/logs`
   - Android: `Android/data/io.github.gminustwo.msrnative/files/user/logs` (if the game didn't
     start at all, `launcher.log` in the `user` folder too)
+  - Switch: `switch/msr-native/user/logs` on the SD card
 
   It lists your settings, your PC, the frame rate every 30 seconds, the areas loaded, and what
   the game was doing in a freeze or a crash. Your home folder is written as `%USERPROFILE%` or
@@ -816,6 +833,17 @@ cd native/android
 
 `MSR_ANDROID_KEYSTORE`, `MSR_ANDROID_KEYSTORE_PASS` and `MSR_ANDROID_KEY_ALIAS`
 sign it with your key; without them it is signed with the debug key.
+
+### Switch
+
+devkitPro's devkitA64, libnx, switch-mesa, switch-libpng and switch-zstd, SDL 3.4.18's source with `tools/switch/sdl3-switch.patch` applied, and the Vulkan SDK (its headers and `glslc`):
+
+```sh
+cmake -S native -B build-switch -G Ninja -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake -DCMAKE_BUILD_TYPE=Release \
+  -DMSR_SDL3_SOURCE=<SDL 3 source>
+cmake --build build-switch
+python tools/package/switch.py build-switch   # -> dist/msr2ds-<version>-switch.zip
+```
 
 ### The native code by hand
 

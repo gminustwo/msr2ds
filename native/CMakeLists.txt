@@ -51,7 +51,22 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)   # inside the main buil
 endif()
 
 find_package(Threads REQUIRED)
-find_package(Vulkan REQUIRED)
+# The Switch (homebrew, an .nro run by Atmosphere's homebrew loader; devkitPro's Switch.cmake): no Vulkan there, so the
+# renderer is OpenGL (Mesa, through SDL 2's EGL); the Vulkan code still compiles against the headers alone, its functions
+# loaded at run time as on Android (none are found). MSR_VULKAN_HEADERS: a folder holding vulkan/vulkan.h (the Vulkan SDK's
+# Include).
+if (NINTENDO_SWITCH)
+    set(CMAKE_DL_LIBS "")   # (dlopen and dlsym are nx.c's)
+    set(MSR_VULKAN_HEADERS "$ENV{VULKAN_SDK}/Include" CACHE PATH "The Vulkan headers for the Switch build (a folder holding vulkan/vulkan.h)")
+    if (NOT EXISTS ${MSR_VULKAN_HEADERS}/vulkan/vulkan.h)
+        message(FATAL_ERROR "msr-native: the Switch build needs the Vulkan headers: MSR_VULKAN_HEADERS (${MSR_VULKAN_HEADERS})")
+    endif()
+    add_library(Vulkan::Headers INTERFACE IMPORTED)
+    set_target_properties(Vulkan::Headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES ${MSR_VULKAN_HEADERS})
+    add_library(Vulkan::Vulkan ALIAS Vulkan::Headers)
+else()
+    find_package(Vulkan REQUIRED)
+endif()
 # Windows (MinGW): vulkan-1.dll delay-loaded, loaded at the first Vulkan call instead of when the program starts. A PC
 # whose graphics have no Vulkan driver often has no vulkan-1.dll at all (Intel HD 4600, #57), and Windows then refused to
 # start the program ("vulkan-1.dll was not found") before it could present with OpenGL. Without the DLL, SDL makes no
@@ -81,7 +96,7 @@ endif()
 # The Android app: Vulkan through volk (externals/volk), every Vulkan function a pointer loaded at run time (runtime/vk_load.c),
 # from the system's libvulkan.so or from a GPU driver the player installed (libadrenotools, below). Elsewhere linked as above;
 # -DMSR_VOLK=ON takes the Android app's way on a PC (a check of it where the game can be run).
-if (ANDROID)
+if (ANDROID OR NINTENDO_SWITCH)
     set(MSR_VOLK_DEFAULT ON)
 else()
     set(MSR_VOLK_DEFAULT OFF)
@@ -95,6 +110,13 @@ endif()
 set(MSR_SDL3_SOURCE "" CACHE PATH "Build SDL3 statically from this source folder instead of using the system's")
 if (ANDROID AND NOT MSR_SDL3_SOURCE)
     message(FATAL_ERROR "msr-native: the Android app needs MSR_SDL3_SOURCE (SDL 3's source; its Java side is the app's)")
+endif()
+if (NINTENDO_SWITCH)   # SDL 3's source with tools/switch/sdl3-switch.patch; Mesa's EGL and OpenGL for its window
+    if (NOT MSR_SDL3_SOURCE)
+        message(FATAL_ERROR "msr-native: the Switch build needs MSR_SDL3_SOURCE (SDL 3.4.18's source with tools/switch/sdl3-switch.patch applied)")
+    endif()
+    set(SWITCH TRUE)   # (the patch's name for the platform)
+    set(MSR_SWITCH_GL ${DEVKITPRO}/portlibs/switch/lib/libEGL.a ${DEVKITPRO}/portlibs/switch/lib/libglapi.a ${DEVKITPRO}/portlibs/switch/lib/libdrm_nouveau.a stdc++)
 endif()
 if (MSR_SDL3_SOURCE AND NOT TARGET SDL3::SDL3)
     if (ANDROID)   # libSDL3.so beside the program's libmain.so, as SDL's Java side (SDLActivity) loads them
@@ -169,7 +191,7 @@ endforeach()
 
 # OpenGL 3.3 (runtime/video_gl.c, pica_gl.c, gl_load.c): presentation and the PICA renderer where Vulkan has no 1.3 device
 # (--renderer=auto, or opengl), with the shaders as GLSL text (cmake/glsl2inc.cmake) the driver compiles. Windows and Linux.
-if (WIN32 OR (UNIX AND NOT APPLE AND NOT ANDROID))
+if (WIN32 OR NINTENDO_SWITCH OR (UNIX AND NOT APPLE AND NOT ANDROID))
     set(MSR_OPENGL_DEFAULT ON)
 else()
     set(MSR_OPENGL_DEFAULT OFF)
@@ -215,6 +237,18 @@ if (ANDROID)
     target_compile_options(msr-native PRIVATE -ffp-contract=off)
     # its own functions and variables without a table lookup for each use (the game's library still finds them)
     target_link_options(msr-native PRIVATE "LINKER:-Bsymbolic")
+elseif (NINTENDO_SWITCH)
+    # The Switch: msr-native.nro, which Atmosphere's homebrew menu starts (runtime/nx.c: the user folder beside it,
+    # the native code built on a PC for Android loaded as it is, the start again with other arguments for Play)
+    add_executable(msr-native ${MSR_NATIVE_SOURCES} runtime/nx.c)
+    target_compile_options(msr-native PRIVATE -ffp-contract=off)
+    # every thread may run on each of the program's cores (nx.c __wrap_pthread_create)
+    # (--wrap=rename: over a file that is there, which the Switch's own refuses: nx.c __wrap_rename)
+    target_link_options(msr-native PRIVATE "LINKER:--wrap=pthread_create" "LINKER:--wrap=rename" "LINKER:--wrap=fchmod" "LINKER:--wrap=chmod")
+    # OpenGL contexts that share their objects: devkitPro's EGL drops eglCreateContext's share_context (nx.c)
+    target_link_options(msr-native PRIVATE "LINKER:--wrap=st_create_context")
+    nx_generate_nacp(OUTPUT msr-native.nacp NAME "msr2ds" AUTHOR "gminustwo" VERSION "${MSR_NATIVE_VERSION}")
+    nx_create_nro(msr-native NACP msr-native.nacp)
 else()
     add_executable(msr-native ${MSR_NATIVE_SOURCES})
     if (MSR_A64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -304,6 +338,10 @@ if (MSR_OPENGL)   # its loader opens the system's OpenGL library itself
     target_link_libraries(msr_native_imgui PUBLIC ${CMAKE_DL_LIBS})
     target_compile_definitions(msr-native PRIVATE MSR_OPENGL)
 endif()
+if (NINTENDO_SWITCH)   # what the Switch's C library lacks (runtime/switch/include: dlfcn.h, implemented in nx.c)
+    target_include_directories(msr_native_imgui BEFORE PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/switch/include)
+    target_compile_definitions(msr_native_imgui PRIVATE IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)   # (no other programs to open)
+endif()
 target_link_libraries(msr-native PRIVATE msr_native_imgui)
 get_filename_component(MSR_NETDEPS "${MSR_NETDEPS}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}/..")   # (a relative one: from the repository)
 if(MSR_NETDEPS AND EXISTS "${MSR_NETDEPS}/lib/libdatachannel.a")
@@ -320,7 +358,7 @@ else()
   message(STATUS "online co-op: no (no MSR_NETDEPS: tools/build_netdeps.sh)")
 endif()
 target_compile_options(msr-native PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wno-unused-result>)
-target_link_libraries(msr-native PRIVATE Threads::Threads ${MSR_VULKAN_LIB} SDL3::SDL3 m ${CMAKE_DL_LIBS})
+target_link_libraries(msr-native PRIVATE Threads::Threads ${MSR_VULKAN_LIB} SDL3::SDL3 ${MSR_SWITCH_GL} m ${CMAKE_DL_LIBS})
 # zstd's decoder, for compressed game files (.zcci, .zcxi: runtime/dump.c): built statically from a zstd source folder
 # (MSR_ZSTD_SOURCE: the emulator-based build's externals/zstd; the Linux release, whose build system has no zstd
 # headers), else the system's libzstd (MSYS2: mingw-w64-ucrt-x86_64-zstd; Linux: libzstd-dev)
@@ -376,7 +414,7 @@ endif()
 # and the wayland-client and libdrm headers to build (Debian: libwayland-dev, libwayland-bin, libdrm-dev; Fedora:
 # wayland-devel, libdrm-devel). Both libraries are opened when the game runs, so the program
 # still starts where they are missing. Without the headers it is left out.
-if (UNIX AND NOT APPLE AND NOT ANDROID)
+if (UNIX AND NOT APPLE AND NOT ANDROID AND NOT NINTENDO_SWITCH)
     find_package(PkgConfig)
     if (PKG_CONFIG_FOUND)
         pkg_check_modules(MSR_LEASE_DEPS wayland-client libdrm)

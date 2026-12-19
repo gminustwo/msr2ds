@@ -69,10 +69,13 @@
 #include "android.h"
 #include "user_move.h"
 #endif
+#ifdef __SWITCH__
+#include "nx.h"
+#endif
 #include "dump.h"
 #include "ini.h"
 #include "mods.h"
-#include "msr.h"
+#include "msr.h"
 #include "coop_menu.h"
 #include "msr/overlay.h"
 #include "recomp_saves/recomp_saves_c.h"
@@ -102,6 +105,10 @@ SDL_Window* video_window(void);
 int video_option(const char* name, const char* value);
 void msr_overlay_start(int fullscreen, int resolution, int vsync, int volume, int aniso, int fsr, int power_saving);
 void msr_overlay_launcher(int on);
+#ifdef __SWITCH__
+void msr_overlay_launcher_done(void);
+void video_keep_open(void);
+#endif
 void msr_overlay_reload(void);
 void msr_mods_init(const char* user, const char* settings, const char* exe);
 void video_keep_crashed_log(const char* log);
@@ -402,6 +409,9 @@ bool Spawn(const std::vector<std::string>& argv, const fs::path& cwd, bool captu
     child.process = pi.hProcess;
     child.out = read;
     return true;
+#elif defined(__SWITCH__)
+    (void)argv; (void)cwd; (void)capture; (void)log; (void)tool; (void)child;
+    return false;   // no other programs on the Switch (Play starts the .nro again: msr_android_relaunch)
 #else
     int fds[2] = {-1, -1};
     if (capture && pipe(fds)) return false;
@@ -461,6 +471,9 @@ int Poll(Child& c, bool wait) {
     DWORD code = 1;
     GetExitCodeProcess(c.process, &code);
     return static_cast<int>(code);
+#elif defined(__SWITCH__)
+    (void)c; (void)wait;
+    return -2;
 #else
     if (c.pid < 0) return -2;
     siginfo_t info{};
@@ -475,6 +488,8 @@ void Close(Child& c) {
     if (c.process) CloseHandle(c.process);
     if (c.out) CloseHandle(c.out);
     c.process = c.out = nullptr;
+#elif defined(__SWITCH__)
+    (void)c;
 #else
     if (c.pid > 0) waitpid(c.pid, nullptr, 0);
     if (c.out >= 0) close(c.out);
@@ -486,6 +501,8 @@ void Close(Child& c) {
 void Kill(Child& c) {
 #ifdef _WIN32
     if (c.process) TerminateProcess(c.process, 1);
+#elif defined(__SWITCH__)
+    (void)c;
 #else
     if (c.pid > 0) kill(c.pid, SIGTERM);
 #endif
@@ -631,7 +648,7 @@ void WriteDirect();   // the direct start section
 
 // The native code: recomp/ here, recomp-android/ in the Android app (the PC's Build for Android makes that folder,
 // which the player copies over with its module.json)
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)   // (the Switch runs the Android app's native code: the same AArch64 code)
 constexpr const char* CodeFolder = "recomp-android";
 #else
 constexpr const char* CodeFolder = "recomp";
@@ -777,7 +794,7 @@ void CheckCode() {
                    dump_release_name(g_release) + " one.";
         }
     }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     if (code == Code::Ready) WriteDirect();   // the game can start: the program that starts it without the launcher
 #endif
     std::scoped_lock lock{S.lock};
@@ -1312,7 +1329,7 @@ std::string Build(const std::string& game, bool android) {
 }
 
 void StartBuild(bool android) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     return;   // built on a PC (Build for Android there)
 #endif
     std::string game;
@@ -1370,6 +1387,8 @@ bool CanBrowse() {
     return true;
 #elif defined(__ANDROID__)
     return false;   // the game file is found in the user folder (FindGame)
+#elif defined(__SWITCH__)
+    return false;   // no file dialog: found in the user folder on the SD card (FindGame)
 #else
     return std::system("command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1") == 0;
 #endif
@@ -1421,6 +1440,9 @@ std::string Browse(const std::string& current) {
     const int code = Poll(c, true);
     Close(c);
     return code == 0 ? Trim(out) : std::string{};
+#elif defined(__SWITCH__)
+    (void)current;
+    return {};   // no file dialog on the Switch: the game file is found in the user folder (FindGame)
 #else
     (void)current;
     const char* cmd = std::system("command -v zenity >/dev/null 2>&1") == 0
@@ -1477,6 +1499,9 @@ std::string BrowseFolder(const char* title) {
     const int code = Poll(c, true);
     Close(c);
     return code == 0 ? Trim(out) : std::string{};
+#elif defined(__SWITCH__)
+    (void)title;
+    return {};
 #else
     const std::string t = title;
     const std::string cmd = std::system("command -v zenity >/dev/null 2>&1") == 0
@@ -1729,7 +1754,7 @@ std::string ImportSaves(const fs::path& from, fs::path& backup) {
 
 // The Android app has no folder dialog: its Find saves looks through the whole user folder, where a PC copies them
 // over USB (#76), leaving out the saves an import replaced (msr/save-backups).
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
 constexpr bool SavesFromUserFolder = true;
 #else
 constexpr bool SavesFromUserFolder = false;
@@ -2446,6 +2471,8 @@ bool ReportCanceled() {
 bool ReportOption() {
 #ifdef __ANDROID__
     return *MSR_REPORT_CLIENT_ID != 0;
+#elif defined(__SWITCH__)
+    return false;   // nothing here to send one with: the log is copied from the SD card
 #else
     static const bool curl = !SystemTool("curl").empty();
     return *MSR_REPORT_CLIENT_ID != 0 && curl;
@@ -3119,6 +3146,19 @@ bool StartGame() {
         msr_android_relaunch(static_cast<int>(argv.size()), argv.data());
     }
 #endif
+#ifdef __SWITCH__
+    {   // the game in this same program once the launcher has closed (main.c): the Switch starts no second one
+        std::fprintf(stderr, "launcher: starting the game\n");
+        setenv("MSR_STARTED_BY", started_by, 1);
+        std::vector<const char*> argv;
+        for (const std::string& a : args) argv.push_back(a.c_str());
+        msr_nx_play(static_cast<int>(argv.size()), argv.data());
+        video_keep_open();   // its window is the game's next
+        std::scoped_lock lock{S.lock};
+        S.quit = true;
+        return true;
+    }
+#endif
     // The game writes its own log, one file for each session (user/logs, runtime/log.c; until 2026-11-19 this handle's
     // user/msr-native.log, which each start wrote over), and says in it how it was started
 #ifdef _WIN32
@@ -3202,6 +3242,8 @@ void Publish() {
         s.place_bad = S.place_bad;
         s.place_progress = S.place_progress;
         if (S.place == Snapshot::Place::Moving) s.can_play = false;
+#elif defined(__SWITCH__)
+        s.can_build = false;   // built on a PC (its Build for Android: the same code runs on the Switch)
 #else
         s.android_build = true;
         s.android_note = S.android_note;
@@ -3268,7 +3310,9 @@ extern "C" void msr_report_game_start(const char* user_dir) {
     S.user = FromUtf8(user_dir && *user_dir ? user_dir : "user");
     game_reports = ReportOption();
     coop_menu_start(Utf8(S.user), true);
+#ifndef __SWITCH__   // (its game cannot go back to the launcher)
     if (const char* by = std::getenv("MSR_STARTED_BY")) game_without_launcher = !std::strcmp(by, "direct") || !std::strcmp(by, "skip");
+#endif
 #ifdef __ANDROID__
     // no launcher runs beside the game there: the look at the releases is made here, for its next start (UpdateWaiting)
     if (game_without_launcher) std::thread([] { CheckForUpdate(); }).detach();
@@ -3315,8 +3359,12 @@ extern "C" void msr_launcher_action(int kind, const char* text) {
         if (ready) {
             msr_settings_save();
             recomp_saves_pause();   // save sync: the game's process takes over (a transfer under way finishes first)
+#ifdef __SWITCH__
+            StartGame();
+#else
             if (StartGame()) video_show(0);
             else recomp_saves_resume();
+#endif
         }
         break;
     }
@@ -3477,6 +3525,14 @@ void Setup() {
     fs::current_path(S.root, e);   // the game runs here too: its paths are user/...
     S.user = S.root / "user";
     S.settings = S.user / "msr" / "settings.ini";
+#ifdef __SWITCH__
+    {   // the first start: what the Switch can keep up with, in place of a PC's 4x and 60 FPS (the menu changes it). The
+        // session's log has the launcher's lines too: the game runs in this same program (main.c)
+        if (!fs::exists(S.settings, e))
+            WriteText(S.settings, "[General]\nframe_rate=30\n[native]\nresolution=2\nfilter=linear\n");
+        setvbuf(stderr, nullptr, _IONBF, 0);
+    }
+#else
     {   // the launcher's own log (a program without a console has no stderr)
         const fs::path log = S.user / "launcher.log";
 #ifdef __ANDROID__
@@ -3490,6 +3546,7 @@ void Setup() {
 #endif
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
+#endif
     std::fprintf(stderr, "launcher: msr-native %s, user folder %s\n", MSR_NATIVE_VERSION, Utf8(S.user).c_str());
 #ifdef __ANDROID__
     if (!skip_note.empty()) std::fprintf(stderr, "launcher: in place of the game: %s\n", skip_note.c_str());
@@ -3503,7 +3560,7 @@ void Setup() {
 #endif
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
 // A game file copied into the user folder (or its game/ folder): the first that can be the game, else the first found
 std::string FindGame() {
     std::string first;
@@ -3524,7 +3581,7 @@ std::string FindGame() {
 
 void ReadGame() {
     std::string game = Trim(ReadText(S.user / "msr" / "game-path.txt"));
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     std::error_code e;
     if (game.empty() || !fs::is_regular_file(FromUtf8(game), e)) {   // copied in over USB: found there
         game = FindGame();
@@ -3582,7 +3639,9 @@ int Launcher() {
     FirstResolution(settings);
 #endif
     Publish();
-#ifndef __ANDROID__
+#ifdef __SWITCH__
+    // no updates of its own yet: a new msr-native.nro is copied over this one
+#elif !defined(__ANDROID__)
     if (!S.update_checker.joinable())   // (a game started without the launcher made its own look: its result is kept)
         S.update_checker = std::thread([] { CleanUpdate(); CheckForUpdate(); });   // a newer release (the updates section)
 #else
@@ -3669,6 +3728,8 @@ int Launcher() {
 #ifdef _WIN32
         Child c;
         if (Spawn({Utf8(S.restart_into), "--launcher"}, S.restart_into.parent_path(), false, {}, false, c)) Close(c);
+#elif defined(__SWITCH__)
+        std::fprintf(stderr, "launcher: no updates of its own on the Switch\n");
 #else
         unsetenv("LD_LIBRARY_PATH");   // this AppImage's libraries; the new one sets its own
         const std::string path = Utf8(S.restart_into);
@@ -3703,6 +3764,11 @@ int PlayWithoutLauncher(const char* how) {
         return Launcher();
     }
     started_by = how;
+#ifdef __SWITCH__
+
+    StartGame();   // the game follows in this same program (main.c)
+    return 0;
+#endif
 #ifndef __ANDROID__
     S.update_checker = std::thread([] { CleanUpdate(); CheckForUpdate(); });
 #endif

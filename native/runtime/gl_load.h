@@ -238,4 +238,7 @@ GLuint msr_gl_program(const char *name, const char *header, const char *vs, cons
 /* the same in steps: one shader (header NULL: src as it is, its own #version line kept), and a program of two */
 GLuint msr_gl_shader(const char *name, GLenum type, const char *header, const char *src);
 GLuint msr_gl_link(const char *name, GLuint vs, GLuint fs);
+#ifdef __SWITCH__
+#include "msr_gl_lock.h"   /* its driver takes one thread at a time: each call under a lock */
+#endif
 #endif

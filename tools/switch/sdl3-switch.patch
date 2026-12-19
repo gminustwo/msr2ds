@@ -1,0 +1,1672 @@
+SDL 3.4.18 on the Nintendo Switch (homebrew, libnx): video through Mesa's EGL, sound, controllers. SDL's zlib license.
+
+From the Switch port of nsmbw-nx (https://github.com/timschneeb/nsmbw-nx, aurora-main/cmake/switch-patches, for SDL 3.4.4;
+there from the Dusklight Switch port), changed for msr2ds: desktop OpenGL contexts of the version asked for, more than one
+of them, the window's buffers at the docked size, and no waiting with the sound device locked.
+
+    cd SDL3-3.4.18 && patch -p1 < sdl3-switch.patch
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1771,7 +1771,7 @@
+   CheckPTHREAD()
+   CheckLibUnwind()
+ 
+-elseif(UNIX AND NOT APPLE AND NOT RISCOS AND NOT HAIKU)
++elseif(UNIX AND NOT APPLE AND NOT RISCOS AND NOT HAIKU AND NOT SWITCH)
+ 
+   set(SDL_DISABLE_DLOPEN_NOTES TRUE)
+   if(SDL_DLOPEN_NOTES)
+@@ -3351,6 +3351,71 @@
+     "${SDL3_SOURCE_DIR}/src/io/n3ds/*.h"
+   )
+ 
++elseif(SWITCH)
++  # Nintendo Switch homebrew (libnx / devkitPro). Private fork backend.
++  # The devkitA64 toolchain does not predefine __SWITCH__, so add it here.
++  sdl_compile_definitions(PUBLIC "__SWITCH__")
++
++  # Threads: libnx provides POSIX pthreads.
++  set(SDL_THREAD_PTHREAD 1)
++  set(SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1)
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/thread/pthread/*.c")
++  set(HAVE_SDL_THREADS TRUE)
++
++  set(SDL_TIMER_UNIX 1)
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/timer/unix/*.c")
++  set(HAVE_SDL_TIMERS TRUE)
++
++  set(SDL_TIME_UNIX 1)
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/time/unix/*.c")
++  set(HAVE_SDL_TIME TRUE)
++
++  set(SDL_FILESYSTEM_UNIX 1)
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/filesystem/unix/*.c")
++  set(HAVE_SDL_FILESYSTEM TRUE)
++
++  set(SDL_FSOPS_POSIX 1)
++  sdl_sources("${SDL3_SOURCE_DIR}/src/filesystem/posix/SDL_sysfsops.c")
++  set(HAVE_SDL_FSOPS TRUE)
++
++  set(SDL_STORAGE_GENERIC 1)
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/storage/generic/*.c")
++  set(HAVE_SDL_STORAGE 1)
++
++  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/locale/unix/*.c")
++  set(HAVE_SDL_LOCALE TRUE)
++
++  if(SDL_AUDIO)
++    set(SDL_AUDIO_DRIVER_SWITCH 1)
++    sdl_glob_sources(
++      "${SDL3_SOURCE_DIR}/src/audio/switch/*.c"
++      "${SDL3_SOURCE_DIR}/src/audio/switch/*.h"
++    )
++    set(HAVE_SDL_AUDIO TRUE)
++  endif()
++
++  if(SDL_JOYSTICK)
++    set(SDL_JOYSTICK_SWITCH 1)
++    sdl_glob_sources("${SDL3_SOURCE_DIR}/src/joystick/switch/*.c")
++    set(HAVE_SDL_JOYSTICK TRUE)
++  endif()
++
++  if(SDL_VIDEO)
++    set(SDL_VIDEO_DRIVER_SWITCH 1)
++    set(SDL_VIDEO_OPENGL 1)
++    set(SDL_VIDEO_OPENGL_ES2 1)
++    sdl_glob_sources(
++      "${SDL3_SOURCE_DIR}/src/video/switch/*.c"
++      "${SDL3_SOURCE_DIR}/src/video/switch/*.h"
++    )
++    # switch-mesa's EGL/GLES headers live in the portlibs prefix.
++    sdl_include_directories(PRIVATE SYSTEM "$ENV{DEVKITPRO}/portlibs/switch/include")
++    set(HAVE_SDL_VIDEO TRUE)
++  endif()
++
++  # audio / joystick / sensor / power / haptic fall back to dummy/disabled here;
++  # later phases add AUDOUT audio and HID input.
++
+ elseif(NGAGE)
+ 
+   enable_language(CXX)
+@@ -3453,7 +3518,7 @@
+   if(ANDROID)
+     sdl_sources(${SDL3_SOURCE_DIR}/src/dialog/android/SDL_androiddialog.c)
+     set(HAVE_SDL_DIALOG TRUE)
+-  elseif(UNIX AND NOT APPLE AND NOT RISCOS AND NOT HAIKU)
++  elseif(UNIX AND NOT APPLE AND NOT RISCOS AND NOT HAIKU AND NOT SWITCH)
+     sdl_sources(${SDL3_SOURCE_DIR}/src/dialog/unix/SDL_unixdialog.c)
+     sdl_sources(${SDL3_SOURCE_DIR}/src/dialog/unix/SDL_portaldialog.c)
+     sdl_sources(${SDL3_SOURCE_DIR}/src/dialog/unix/SDL_portaldialog.h)
+--- a/cmake/sdlplatform.cmake
++++ b/cmake/sdlplatform.cmake
+@@ -30,6 +30,8 @@
+     set(sdl_cmake_platform RISCOS)
+   elseif(VITA)
+     set(sdl_cmake_platform Vita)
++  elseif(CMAKE_SYSTEM_NAME MATCHES "NintendoSwitch")
++    set(sdl_cmake_platform switch)
+   elseif(CMAKE_SYSTEM_NAME MATCHES ".*Linux")
+     set(sdl_cmake_platform Linux)
+   elseif(CMAKE_SYSTEM_NAME MATCHES "kFreeBSD.*")
+--- a/include/SDL3/SDL_platform_defines.h
++++ b/include/SDL3/SDL_platform_defines.h
+@@ -473,6 +473,17 @@
+ #define SDL_PLATFORM_3DS 1
+ #endif
+ 
++#ifdef __SWITCH__
++
++/**
++ * A preprocessor macro that is only defined if compiling for Nintendo Switch
++ * via the libnx/devkitPro homebrew toolchain.
++ *
++ * \since This macro is available since SDL 3.2.0.
++ */
++#define SDL_PLATFORM_SWITCH 1
++#endif
++
+ #ifdef __NGAGE__
+ 
+ /**
+--- a/include/build_config/SDL_build_config.h.cmake
++++ b/include/build_config/SDL_build_config.h.cmake
+@@ -289,6 +289,7 @@
+ #cmakedefine SDL_AUDIO_DRIVER_PSP 1
+ #cmakedefine SDL_AUDIO_DRIVER_PS2 1
+ #cmakedefine SDL_AUDIO_DRIVER_N3DS 1
++#cmakedefine SDL_AUDIO_DRIVER_SWITCH 1
+ #cmakedefine SDL_AUDIO_DRIVER_NGAGE 1
+ #cmakedefine SDL_AUDIO_DRIVER_QNX 1
+ 
+@@ -311,6 +312,7 @@
+ #cmakedefine SDL_JOYSTICK_LINUX 1
+ #cmakedefine SDL_JOYSTICK_MFI 1
+ #cmakedefine SDL_JOYSTICK_N3DS 1
++#cmakedefine SDL_JOYSTICK_SWITCH 1
+ #cmakedefine SDL_JOYSTICK_PS2 1
+ #cmakedefine SDL_JOYSTICK_PSP 1
+ #cmakedefine SDL_JOYSTICK_RAWINPUT 1
+@@ -404,6 +406,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC @SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC@
+ #cmakedefine SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC_GBM @SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC_GBM@
+ #cmakedefine SDL_VIDEO_DRIVER_N3DS 1
++#cmakedefine SDL_VIDEO_DRIVER_SWITCH 1
+ #cmakedefine SDL_VIDEO_DRIVER_NGAGE 1
+ #cmakedefine SDL_VIDEO_DRIVER_OFFSCREEN 1
+ #cmakedefine SDL_VIDEO_DRIVER_PS2 1
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -77,6 +77,9 @@
+ #ifdef SDL_AUDIO_DRIVER_N3DS
+     &N3DSAUDIO_bootstrap,
+ #endif
++#ifdef SDL_AUDIO_DRIVER_SWITCH
++    &SWITCHAUDIO_bootstrap,
++#endif
+ #ifdef SDL_AUDIO_DRIVER_NGAGE
+     &NGAGEAUDIO_bootstrap,
+ #endif
+--- a/src/audio/SDL_audiotypecvt.c
++++ b/src/audio/SDL_audiotypecvt.c
+@@ -727,14 +727,23 @@
+     fenv_t fenv;
+     feholdexcept(&fenv);
+ 
++    const float32x4_t clamp_hi = vdupq_n_f32(1.0f);
++    const float32x4_t clamp_lo = vdupq_n_f32(-1.0f);
++
+     CONVERT_16_FWD({
+-        vst1_lane_s16(&dst[i], vreinterpret_s16_s32(vcvt_n_s32_f32(vld1_dup_f32(&src[i]), 31)), 1);
++        const float clamped = SDL_clamp(src[i], -1.0f, 1.0f);
++        vst1_lane_s16(&dst[i], vreinterpret_s16_s32(vcvt_n_s32_f32(vld1_dup_f32(&clamped), 31)), 1);
+     }, {
+         float32x4_t floats0 = vld1q_f32(&src[i]);
+         float32x4_t floats1 = vld1q_f32(&src[i + 4]);
+         float32x4_t floats2 = vld1q_f32(&src[i + 8]);
+         float32x4_t floats3 = vld1q_f32(&src[i + 12]);
+ 
++        floats0 = vmaxq_f32(vminq_f32(floats0, clamp_hi), clamp_lo);
++        floats1 = vmaxq_f32(vminq_f32(floats1, clamp_hi), clamp_lo);
++        floats2 = vmaxq_f32(vminq_f32(floats2, clamp_hi), clamp_lo);
++        floats3 = vmaxq_f32(vminq_f32(floats3, clamp_hi), clamp_lo);
++
+         int32x4_t ints0 = vcvtq_n_s32_f32(floats0, 31);
+         int32x4_t ints1 = vcvtq_n_s32_f32(floats1, 31);
+         int32x4_t ints2 = vcvtq_n_s32_f32(floats2, 31);
+--- a/src/audio/SDL_sysaudio.h
++++ b/src/audio/SDL_sysaudio.h
+@@ -387,6 +387,7 @@
+ extern AudioBootStrap PSPAUDIO_bootstrap;
+ extern AudioBootStrap VITAAUD_bootstrap;
+ extern AudioBootStrap N3DSAUDIO_bootstrap;
++extern AudioBootStrap SWITCHAUDIO_bootstrap;
+ extern AudioBootStrap NGAGEAUDIO_bootstrap;
+ extern AudioBootStrap EMSCRIPTENAUDIO_bootstrap;
+ extern AudioBootStrap QSAAUDIO_bootstrap;
+--- a/src/audio/switch/SDL_switchaudio.c
++++ b/src/audio/switch/SDL_switchaudio.c
+@@ -0,0 +1,240 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2018 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++#include "SDL_internal.h"
++#define SWITCHAUDIO_DRIVER_NAME "switch"
++
++#include "../SDL_sysaudio.h"
++
++#ifdef SDL_AUDIO_DRIVER_SWITCH
++
++#include <malloc.h>
++
++
++#include "SDL_switchaudio.h"
++
++static const AudioRendererConfig arConfig =
++    {
++        .output_rate     = AudioRendererOutputRate_48kHz,
++        .num_voices      = 24,
++        .num_effects     = 0,
++        .num_sinks       = 1,
++        .num_mix_objs    = 1,
++        .num_mix_buffers = 2,
++    };
++
++static bool
++SWITCHAUDIO_OpenDevice(SDL_AudioDevice *device)
++{
++    static const u8 sink_channels[] = {0, 1};
++    Result res;
++    int frames;
++    u64 aligned;
++    int mpid;
++
++    device->hidden = (struct SDL_PrivateAudioData *) SDL_calloc(1, sizeof(*device->hidden));
++    if (device->hidden == NULL) {
++        return false;
++    }
++
++    res = audrenInitialize(&arConfig);
++    if (R_FAILED(res)) {
++        return SDL_SetError("audrenInitialize failed");
++    }
++    device->hidden->audr_device = true;
++
++    res = audrvCreate(&device->hidden->driver, &arConfig, 2);
++    if (R_FAILED(res)) {
++        return SDL_SetError("audrvCreate failed");
++    }
++    device->hidden->audr_driver = true;
++
++    device->spec.format = SDL_AUDIO_S16;
++    device->spec.channels = 2;
++    device->spec.freq = 48000;
++    SDL_UpdatedAudioDeviceFormat(device);
++
++    frames = device->buffer_size / SDL_AUDIO_FRAMESIZE(device->spec);
++    aligned = ((u64)device->buffer_size * NUM_AUDIO_BUFFERS + 0xfff) & ~((u64)0xfff);
++    device->hidden->pool = memalign(0x1000, aligned);
++    if (!device->hidden->pool) {
++        SDL_SetError("Out of memory allocating voice pool");
++        goto failed;
++    }
++    SDL_memset(device->hidden->pool, 0, (size_t)aligned);
++    for (int i = 0; i < NUM_AUDIO_BUFFERS; i++) {
++        device->hidden->buffer[i].data_raw = device->hidden->pool;
++        device->hidden->buffer[i].size = (u64)device->buffer_size;
++        device->hidden->buffer[i].start_sample_offset = (u64)(i * frames);
++        device->hidden->buffer[i].end_sample_offset = (u64)((i + 1) * frames);
++    }
++    device->hidden->buffer_tmp = (Uint8 *)SDL_malloc(device->buffer_size);
++    if (!device->hidden->buffer_tmp) {
++        goto failed;
++    }
++
++    mpid = audrvMemPoolAdd(&device->hidden->driver, device->hidden->pool, aligned);
++    audrvMemPoolAttach(&device->hidden->driver, mpid);
++
++    audrvDeviceSinkAdd(&device->hidden->driver, AUDREN_DEFAULT_DEVICE_NAME, 2, sink_channels);
++
++    res = audrenStartAudioRenderer();
++    if (R_FAILED(res)) {
++        return SDL_SetError("audrenStartAudioRenderer failed");
++    }
++
++    audrvVoiceInit(&device->hidden->driver, 0, device->spec.channels, PcmFormat_Int16, device->spec.freq);
++    audrvVoiceSetDestinationMix(&device->hidden->driver, 0, AUDREN_FINAL_MIX_ID);
++    if (device->spec.channels == 1) {
++        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 0, 0);
++        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 0, 1);
++    }
++    else {
++        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 0, 0);
++        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 0.0f, 0, 1);
++        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 0.0f, 1, 0);
++        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 1, 1);
++    }
++
++    audrvVoiceStart(&device->hidden->driver, 0);
++
++    return true;
++failed:
++    if (device->hidden->buffer_tmp) {
++        SDL_free(device->hidden->buffer_tmp);
++        device->hidden->buffer_tmp = NULL;
++    }
++    if (device->hidden->pool) {
++        free(device->hidden->pool);
++        device->hidden->pool = NULL;
++    }
++    if (device->hidden->audr_driver) {
++        audrvClose(&device->hidden->driver);
++    }
++    if (device->hidden->audr_device) {
++        audrenExit();
++    }
++    SDL_free(device->hidden);
++    device->hidden = NULL;
++    return false;
++}
++
++// The buffer queued, no waiting: SDL holds the device's lock here, and whoever opens, pauses or binds a stream to the
++// device needs it (waiting here for the buffer to start playing, the first SDL_OpenAudioDeviceStream never returned).
++// SWITCHAUDIO_WaitDevice waits, without the lock, until one of the buffers is free.
++static bool
++SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
++{
++    (void)buflen;
++    for (int i = 0; i < NUM_AUDIO_BUFFERS; i++) {
++        AudioDriverWaveBuf *buf = &device->hidden->buffer[i];
++        if (buf->state == AudioDriverWaveBufState_Free || buf->state == AudioDriverWaveBufState_Done) {
++            Uint8 *ptr = (Uint8 *) (device->hidden->pool + ((u64)i * (u64)device->buffer_size));
++            SDL_memcpy(ptr, buffer, (size_t)device->buffer_size);
++            armDCacheFlush(ptr, (u64)device->buffer_size);
++            audrvVoiceAddWaveBuf(&device->hidden->driver, 0, buf);
++            break;
++        }
++    }
++    if (!audrvVoiceIsPlaying(&device->hidden->driver, 0)) {
++        audrvVoiceStart(&device->hidden->driver, 0);
++    }
++    audrvUpdate(&device->hidden->driver);
++    return true;
++}
++
++static bool
++SWITCHAUDIO_WaitDevice(SDL_AudioDevice *device)
++{
++    while (!SDL_GetAtomicInt(&device->shutdown)) {
++        for (int i = 0; i < NUM_AUDIO_BUFFERS; i++) {
++            if (device->hidden->buffer[i].state == AudioDriverWaveBufState_Free ||
++                device->hidden->buffer[i].state == AudioDriverWaveBufState_Done) {
++                return true;
++            }
++        }
++        audrenWaitFrame();
++        audrvUpdate(&device->hidden->driver);
++    }
++    return true;
++}
++
++static Uint8
++*SWITCHAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
++{
++    if (buffer_size) {
++        *buffer_size = device->buffer_size;
++    }
++    return device->hidden->buffer_tmp;
++}
++
++static void
++SWITCHAUDIO_CloseDevice(SDL_AudioDevice *device)
++{
++    if (!device->hidden) {
++        return;
++    }
++
++    if (device->hidden->audr_driver) {
++        audrvClose(&device->hidden->driver);
++    }
++
++    if (device->hidden->audr_device) {
++        audrenExit();
++    }
++
++    if (device->hidden->buffer_tmp) {
++        SDL_free(device->hidden->buffer_tmp);
++        device->hidden->buffer_tmp = NULL;
++    }
++
++    if (device->hidden->pool) {
++        free(device->hidden->pool);
++        device->hidden->pool = NULL;
++    }
++
++    SDL_free(device->hidden);
++    device->hidden = NULL;
++}
++
++static bool
++SWITCHAUDIO_Init(SDL_AudioDriverImpl *impl)
++{
++    impl->OpenDevice = SWITCHAUDIO_OpenDevice;
++    impl->PlayDevice = SWITCHAUDIO_PlayDevice;
++    impl->WaitDevice = SWITCHAUDIO_WaitDevice;
++    impl->GetDeviceBuf = SWITCHAUDIO_GetDeviceBuf;
++    impl->CloseDevice = SWITCHAUDIO_CloseDevice;
++
++    impl->OnlyHasDefaultPlaybackDevice = true;
++    impl->HasRecordingSupport = false;
++
++    return true;
++}
++
++AudioBootStrap SWITCHAUDIO_bootstrap = {
++    SWITCHAUDIO_DRIVER_NAME,
++    "SDL Nintendo Switch (libnx AUDREN/AUDRV) audio driver",
++    SWITCHAUDIO_Init,
++    false,
++    false
++};
++
++#endif /* SDL_AUDIO_DRIVER_SWITCH */
+--- a/src/audio/switch/SDL_switchaudio.h
++++ b/src/audio/switch/SDL_switchaudio.h
+@@ -0,0 +1,40 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2018 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++#ifndef SDL_switchaudio_h_
++#define SDL_switchaudio_h_
++
++#include <switch.h>
++#include "../SDL_sysaudio.h"
++
++#define NUM_AUDIO_BUFFERS 2
++
++struct SDL_PrivateAudioData
++{
++    AudioDriver driver;
++    AudioDriverWaveBuf buffer[NUM_AUDIO_BUFFERS];
++    Uint8 *buffer_tmp;
++    void *pool;
++    bool audr_device;
++    bool audr_driver;
++};
++
++#endif /* SDL_switchaudio_h_ */
+--- a/src/dynapi/SDL_dynapi.h
++++ b/src/dynapi/SDL_dynapi.h
+@@ -63,6 +63,8 @@
+ #define SDL_DYNAMIC_API 0 // vitasdk doesn't support dynamic linking
+ #elif defined(SDL_PLATFORM_3DS)
+ #define SDL_DYNAMIC_API 0 // devkitARM doesn't support dynamic linking
++#elif defined(SDL_PLATFORM_SWITCH)
++#define SDL_DYNAMIC_API 0 // libnx/devkitA64 homebrew is statically linked
+ #elif defined(SDL_PLATFORM_NGAGE)
+ #define SDL_DYNAMIC_API 0
+ #elif defined(DYNAPI_NEEDS_DLOPEN) && !defined(HAVE_DLOPEN)
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -106,6 +106,9 @@
+ #ifdef SDL_JOYSTICK_N3DS
+     &SDL_N3DS_JoystickDriver,
+ #endif
++#ifdef SDL_JOYSTICK_SWITCH
++    &SDL_SWITCH_JoystickDriver,
++#endif
+ #if defined(SDL_JOYSTICK_DUMMY) || defined(SDL_JOYSTICK_DISABLED)
+     &SDL_DUMMY_JoystickDriver
+ #endif
+--- a/src/joystick/SDL_sysjoystick.h
++++ b/src/joystick/SDL_sysjoystick.h
+@@ -262,6 +262,7 @@
+ extern SDL_JoystickDriver SDL_PSP_JoystickDriver;
+ extern SDL_JoystickDriver SDL_VITA_JoystickDriver;
+ extern SDL_JoystickDriver SDL_N3DS_JoystickDriver;
++extern SDL_JoystickDriver SDL_SWITCH_JoystickDriver;
+ extern SDL_JoystickDriver SDL_GAMEINPUT_JoystickDriver;
+ 
+ // Ends C function definitions when using C++
+--- a/src/joystick/switch/SDL_sysjoystick.c
++++ b/src/joystick/switch/SDL_sysjoystick.c
+@@ -0,0 +1,604 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++#include "SDL_internal.h"
++
++#ifdef SDL_JOYSTICK_SWITCH
++
++// libnx (Nintendo Switch) joystick driver, using the HID pad API.
++
++#include <switch.h>
++
++#include "../SDL_sysjoystick.h"
++
++// Button index -> libnx HidNpadButton flag. The index order defines the
++// gamepad mapping below.
++static const u64 button_map[] = {
++    HidNpadButton_A,      // 0
++    HidNpadButton_B,      // 1
++    HidNpadButton_X,      // 2
++    HidNpadButton_Y,      // 3
++    HidNpadButton_L,      // 4
++    HidNpadButton_R,      // 5
++    HidNpadButton_ZL,     // 6
++    HidNpadButton_ZR,     // 7
++    HidNpadButton_Minus,  // 8
++    HidNpadButton_Plus,   // 9
++    HidNpadButton_StickL, // 10
++    HidNpadButton_StickR, // 11
++    HidNpadButton_Up,     // 12
++    HidNpadButton_Down,   // 13
++    HidNpadButton_Left,   // 14
++    HidNpadButton_Right,  // 15
++    HidNpadButton_L,      // 16 (digital mirror for gamepad MISC1)
++    HidNpadButton_R,      // 17 (digital mirror for gamepad MISC2)
++    HidNpadButton_ZL,     // 18 (digital mirror for gamepad MISC3)
++    HidNpadButton_ZR,     // 19 (digital mirror for gamepad MISC4)
++};
++#define NB_BUTTONS ((int)SDL_arraysize(button_map))
++
++#define SWITCH_MAX_PLAYERS 8
++#define SWITCH_MAX_DEVICES (SWITCH_MAX_PLAYERS + 1)
++
++typedef struct SwitchController
++{
++    HidNpadIdType id;
++    PadState pad;
++    u32 style;
++    u64 previous_buttons;
++    bool opened;
++    bool sensors_enabled;
++    HidSixAxisSensorHandle sixaxis[2];
++    bool sixaxis_ready[2];
++    int sixaxis_count;
++    u32 sixaxis_style;
++    HidVibrationDeviceHandle vibration[2];
++    int vibration_count;
++    u32 vibration_style;
++} SwitchController;
++
++struct joystick_hwdata
++{
++    SwitchController *controller;
++};
++
++static SwitchController g_controllers[SWITCH_MAX_DEVICES];
++static HidNpadIdType g_device_ids[SWITCH_MAX_DEVICES];
++static int g_device_count = 0;
++static Uint64 g_last_detect = 0;
++
++static void SWITCH_JoystickDetect(void);
++
++static int ControllerIndex(HidNpadIdType id)
++{
++    if (id == HidNpadIdType_Handheld) {
++        return SWITCH_MAX_PLAYERS;
++    }
++    if (id >= HidNpadIdType_No1 && id <= HidNpadIdType_No8) {
++        return (int)id;
++    }
++    return -1;
++}
++
++static u32 PrimaryStyle(u32 style_set)
++{
++    if (style_set & HidNpadStyleTag_NpadFullKey) {
++        return HidNpadStyleTag_NpadFullKey;
++    }
++    if (style_set & HidNpadStyleTag_NpadHandheld) {
++        return HidNpadStyleTag_NpadHandheld;
++    }
++    if (style_set & HidNpadStyleTag_NpadJoyDual) {
++        return HidNpadStyleTag_NpadJoyDual;
++    }
++    if (style_set & HidNpadStyleTag_NpadJoyLeft) {
++        return HidNpadStyleTag_NpadJoyLeft;
++    }
++    if (style_set & HidNpadStyleTag_NpadJoyRight) {
++        return HidNpadStyleTag_NpadJoyRight;
++    }
++    return 0;
++}
++
++static const char *ControllerName(HidNpadIdType id)
++{
++    const int index = ControllerIndex(id);
++    const u32 style = index >= 0 ? g_controllers[index].style : 0;
++    if (style & HidNpadStyleTag_NpadFullKey) {
++        return "Nintendo Switch Pro Controller";
++    }
++    if (style & HidNpadStyleTag_NpadHandheld) {
++        return "Nintendo Switch Handheld";
++    }
++    if (style & HidNpadStyleTag_NpadJoyDual) {
++        return "Nintendo Switch Joy-Con Pair";
++    }
++    if (style & HidNpadStyleTag_NpadJoyLeft) {
++        return "Nintendo Switch Joy-Con Left";
++    }
++    if (style & HidNpadStyleTag_NpadJoyRight) {
++        return "Nintendo Switch Joy-Con Right";
++    }
++    return "Nintendo Switch Controller";
++}
++
++static Sint16 clamp_axis(int v)
++{
++    if (v > SDL_JOYSTICK_AXIS_MAX) {
++        v = SDL_JOYSTICK_AXIS_MAX;
++    } else if (v < SDL_JOYSTICK_AXIS_MIN) {
++        v = SDL_JOYSTICK_AXIS_MIN;
++    }
++    return (Sint16)v;
++}
++
++static void StopSixAxis(SwitchController *controller)
++{
++    for (int i = 0; i < controller->sixaxis_count; ++i) {
++        hidStopSixAxisSensor(controller->sixaxis[i]);
++        controller->sixaxis_ready[i] = false;
++    }
++    controller->sixaxis_count = 0;
++    controller->sixaxis_style = 0;
++}
++
++static bool EnsureSixAxis(SwitchController *controller)
++{
++    const u32 style = PrimaryStyle(controller->style);
++    if (style == 0) {
++        return false;
++    }
++    if (controller->sixaxis_count > 0 && controller->sixaxis_style == style) {
++        return true;
++    }
++
++    StopSixAxis(controller);
++
++    // Only a detached Joy-Con pair has two sensors. Everything else has one.
++    int count = style == HidNpadStyleTag_NpadJoyDual ? 2 : 1;
++    if (R_FAILED(hidGetSixAxisSensorHandles(controller->sixaxis, count, controller->id, style))) {
++        count = 1;
++        if (R_FAILED(hidGetSixAxisSensorHandles(controller->sixaxis, count, controller->id, style))) {
++            return false;
++        }
++    }
++
++    int started = 0;
++    for (int i = 0; i < count; ++i) {
++        controller->sixaxis_ready[i] = R_SUCCEEDED(hidStartSixAxisSensor(controller->sixaxis[i]));
++        if (controller->sixaxis_ready[i]) {
++            ++started;
++        }
++    }
++    if (started == 0) {
++        return false;
++    }
++
++    controller->sixaxis_count = count;
++    controller->sixaxis_style = style;
++    return true;
++}
++
++static void SendSensors(SwitchController *controller, SDL_Joystick *joystick, Uint64 timestamp)
++{
++    if (!EnsureSixAxis(controller)) {
++        return;
++    }
++
++    HidSixAxisSensorHandle handle;
++    if (controller->sixaxis_count > 1 && controller->sixaxis_ready[1] &&
++        (padGetAttributes(&controller->pad) & HidNpadAttribute_IsRightConnected)) {
++        handle = controller->sixaxis[1];
++    } else if (controller->sixaxis_ready[0]) {
++        handle = controller->sixaxis[0];
++    } else if (controller->sixaxis_count > 1 && controller->sixaxis_ready[1]) {
++        handle = controller->sixaxis[1];
++    } else {
++        return;
++    }
++
++    HidSixAxisSensorState state;
++    if (hidGetSixAxisSensorStates(handle, &state, 1) == 0 ||
++        !(state.attributes & HidSixAxisSensorAttribute_IsConnected)) {
++        return;
++    }
++
++    // HOS axes: x right, y forward, z out of the face, acceleration in g and
++    // angular velocity in turns/s. SDL: x right, y up, z towards the player, in
++    // m/s^2 and rad/s. Lying flat at rest HOS reads (0, 0, -1).
++    const float gravity = 9.80665f;
++    const float tau = 6.28318530718f;
++    const float accel[3] = {
++        -state.acceleration.x * gravity,
++        -state.acceleration.z * gravity,
++        state.acceleration.y * gravity,
++    };
++    const float gyro[3] = {
++        state.angular_velocity.x * tau,
++        state.angular_velocity.z * tau,
++        -state.angular_velocity.y * tau,
++    };
++    SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_ACCEL, timestamp, accel, 3);
++    SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, timestamp, gyro, 3);
++}
++
++static bool EnsureVibration(SwitchController *controller)
++{
++    const u32 style = PrimaryStyle(controller->style);
++    if (style == 0) {
++        return false;
++    }
++    if (controller->vibration_count > 0 && controller->vibration_style == style) {
++        return true;
++    }
++
++    // FullKey, Handheld and JoyDual have two actuators; single Joy-Cons have one.
++    int count = (style == HidNpadStyleTag_NpadFullKey || style == HidNpadStyleTag_NpadHandheld ||
++                 style == HidNpadStyleTag_NpadJoyDual)
++                    ? 2
++                    : 1;
++    if (R_FAILED(hidInitializeVibrationDevices(controller->vibration, count, controller->id, style))) {
++        count = 1;
++        if (R_FAILED(hidInitializeVibrationDevices(controller->vibration, count, controller->id, style))) {
++            controller->vibration_count = 0;
++            controller->vibration_style = 0;
++            return false;
++        }
++    }
++
++    controller->vibration_count = count;
++    controller->vibration_style = style;
++    return true;
++}
++
++static bool SendRumble(SwitchController *controller, Uint16 low, Uint16 high)
++{
++    if (!EnsureVibration(controller)) {
++        return SDL_Unsupported();
++    }
++
++    HidVibrationValue values[2];
++    for (int i = 0; i < controller->vibration_count; ++i) {
++        values[i].amp_low = (float)low / 65535.0f;
++        values[i].freq_low = 160.0f;
++        values[i].amp_high = (float)high / 65535.0f;
++        values[i].freq_high = 320.0f;
++    }
++    return R_SUCCEEDED(hidSendVibrationValues(controller->vibration, values, controller->vibration_count));
++}
++
++static bool SWITCH_JoystickInit(void)
++{
++    padConfigureInput(SWITCH_MAX_PLAYERS, HidNpadStyleSet_NpadStandard);
++
++    for (int i = 0; i < SWITCH_MAX_PLAYERS; ++i) {
++        SwitchController *controller = &g_controllers[i];
++        controller->id = (HidNpadIdType)i;
++        padInitializeWithMask(&controller->pad, 1ULL << controller->id);
++    }
++    {
++        SwitchController *controller = &g_controllers[SWITCH_MAX_PLAYERS];
++        controller->id = HidNpadIdType_Handheld;
++        padInitializeWithMask(&controller->pad, 1ULL << HidNpadIdType_Handheld);
++    }
++
++    g_last_detect = 0;
++    SWITCH_JoystickDetect();
++    return true;
++}
++
++static int SWITCH_JoystickGetCount(void)
++{
++    return g_device_count;
++}
++
++static void SWITCH_JoystickDetect(void)
++{
++    const Uint64 now = SDL_GetTicks();
++    if (g_last_detect != 0 && now - g_last_detect < 500) {
++        return;
++    }
++    g_last_detect = now;
++
++    HidNpadIdType present[SWITCH_MAX_DEVICES];
++    int present_count = 0;
++
++    // Handheld first: in handheld mode the built-in controls are player 1.
++    const u32 handheld_style = hidGetNpadStyleSet(HidNpadIdType_Handheld);
++    g_controllers[SWITCH_MAX_PLAYERS].style = handheld_style;
++    if (handheld_style != 0) {
++        present[present_count++] = HidNpadIdType_Handheld;
++    }
++    for (int i = 0; i < SWITCH_MAX_PLAYERS; ++i) {
++        const HidNpadIdType id = (HidNpadIdType)i;
++        const u32 style = hidGetNpadStyleSet(id);
++        g_controllers[i].style = style;
++        if (style != 0) {
++            present[present_count++] = id;
++        }
++    }
++
++    HidNpadIdType previous[SWITCH_MAX_DEVICES];
++    const int previous_count = g_device_count;
++    SDL_memcpy(previous, g_device_ids, sizeof(HidNpadIdType) * previous_count);
++
++    SDL_memcpy(g_device_ids, present, sizeof(HidNpadIdType) * present_count);
++    g_device_count = present_count;
++
++    for (int i = 0; i < previous_count; ++i) {
++        bool still_present = false;
++        for (int j = 0; j < present_count; ++j) {
++            if (present[j] == previous[i]) {
++                still_present = true;
++                break;
++            }
++        }
++        if (!still_present) {
++            SDL_PrivateJoystickRemoved((SDL_JoystickID)(previous[i] + 1));
++        }
++    }
++
++    for (int i = 0; i < present_count; ++i) {
++        bool was_present = false;
++        for (int j = 0; j < previous_count; ++j) {
++            if (previous[j] == present[i]) {
++                was_present = true;
++                break;
++            }
++        }
++        if (!was_present) {
++            SDL_PrivateJoystickAdded((SDL_JoystickID)(present[i] + 1));
++        }
++    }
++}
++
++static bool SWITCH_JoystickIsDevicePresent(Uint16 vendor_id, Uint16 product_id, Uint16 version, const char *name)
++{
++    return false;
++}
++
++static const char *SWITCH_JoystickGetDeviceName(int device_index)
++{
++    if (device_index < 0 || device_index >= g_device_count) {
++        return "Nintendo Switch Controller";
++    }
++    return ControllerName(g_device_ids[device_index]);
++}
++
++static const char *SWITCH_JoystickGetDevicePath(int device_index)
++{
++    return NULL;
++}
++
++static int SWITCH_JoystickGetDeviceSteamVirtualGamepadSlot(int device_index)
++{
++    return -1;
++}
++
++static int SWITCH_JoystickGetDevicePlayerIndex(int device_index)
++{
++    return -1;
++}
++
++static void SWITCH_JoystickSetDevicePlayerIndex(int device_index, int player_index)
++{
++}
++
++static SDL_GUID SWITCH_JoystickGetDeviceGUID(int device_index)
++{
++    return SDL_CreateJoystickGUIDForName(SWITCH_JoystickGetDeviceName(device_index));
++}
++
++static SDL_JoystickID SWITCH_JoystickGetDeviceInstanceID(int device_index)
++{
++    if (device_index < 0 || device_index >= g_device_count) {
++        return 0;
++    }
++    return (SDL_JoystickID)(g_device_ids[device_index] + 1);
++}
++
++static bool SWITCH_JoystickOpen(SDL_Joystick *joystick, int device_index)
++{
++    if (device_index < 0 || device_index >= g_device_count) {
++        return false;
++    }
++    const int index = ControllerIndex(g_device_ids[device_index]);
++    if (index < 0) {
++        return false;
++    }
++
++    struct joystick_hwdata *hwdata = (struct joystick_hwdata *)SDL_calloc(1, sizeof(*hwdata));
++    if (hwdata == NULL) {
++        return false;
++    }
++    hwdata->controller = &g_controllers[index];
++    joystick->hwdata = hwdata;
++
++    joystick->nbuttons = NB_BUTTONS;
++    joystick->naxes = 4; // left stick X/Y, right stick X/Y
++    joystick->nhats = 0;
++
++    SwitchController *controller = hwdata->controller;
++    controller->opened = true;
++    controller->previous_buttons = 0;
++
++    SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL, 200.0f);
++    SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, 200.0f);
++    return true;
++}
++
++static bool SWITCH_JoystickRumble(SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble)
++{
++    struct joystick_hwdata *hwdata = joystick->hwdata;
++    if (hwdata == NULL || hwdata->controller == NULL) {
++        return SDL_Unsupported();
++    }
++    return SendRumble(hwdata->controller, low_frequency_rumble, high_frequency_rumble);
++}
++
++static bool SWITCH_JoystickRumbleTriggers(SDL_Joystick *joystick, Uint16 left_rumble, Uint16 right_rumble)
++{
++    return SDL_Unsupported();
++}
++
++static bool SWITCH_JoystickSetLED(SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 blue)
++{
++    return SDL_Unsupported();
++}
++
++static bool SWITCH_JoystickSendEffect(SDL_Joystick *joystick, const void *data, int size)
++{
++    return SDL_Unsupported();
++}
++
++static bool SWITCH_JoystickSetSensorsEnabled(SDL_Joystick *joystick, bool enabled)
++{
++    struct joystick_hwdata *hwdata = joystick->hwdata;
++    if (hwdata == NULL || hwdata->controller == NULL) {
++        return SDL_Unsupported();
++    }
++    hwdata->controller->sensors_enabled = enabled;
++    if (enabled) {
++        // The sensor may not answer until the controller's style is known; the
++        // first update retries, so a failure here does not disable it.
++        (void)EnsureSixAxis(hwdata->controller);
++    }
++    return true;
++}
++
++static void SWITCH_JoystickUpdate(SDL_Joystick *joystick)
++{
++    struct joystick_hwdata *hwdata = joystick->hwdata;
++    if (hwdata == NULL || hwdata->controller == NULL) {
++        return;
++    }
++
++    SwitchController *controller = hwdata->controller;
++    const Uint64 timestamp = SDL_GetTicksNS();
++
++    padUpdate(&controller->pad);
++    controller->style = padGetStyleSet(&controller->pad);
++
++    const u64 held = padGetButtons(&controller->pad);
++    const u64 changed = held ^ controller->previous_buttons;
++    if (changed) {
++        for (int i = 0; i < NB_BUTTONS; i++) {
++            if (changed & button_map[i]) {
++                SDL_SendJoystickButton(timestamp, joystick, (Uint8)i,
++                                       (held & button_map[i]) ? true : false);
++            }
++        }
++    }
++    controller->previous_buttons = held;
++
++    HidAnalogStickState l = padGetStickPos(&controller->pad, 0);
++    HidAnalogStickState r = padGetStickPos(&controller->pad, 1);
++    SDL_SendJoystickAxis(timestamp, joystick, 0, clamp_axis(l.x));
++    SDL_SendJoystickAxis(timestamp, joystick, 1, clamp_axis(-l.y));
++    SDL_SendJoystickAxis(timestamp, joystick, 2, clamp_axis(r.x));
++    SDL_SendJoystickAxis(timestamp, joystick, 3, clamp_axis(-r.y));
++
++    if (controller->sensors_enabled) {
++        SendSensors(controller, joystick, timestamp);
++    }
++}
++
++static void SWITCH_JoystickClose(SDL_Joystick *joystick)
++{
++    struct joystick_hwdata *hwdata = joystick->hwdata;
++    if (hwdata != NULL) {
++        SwitchController *controller = hwdata->controller;
++        if (controller != NULL) {
++            StopSixAxis(controller);
++            controller->sensors_enabled = false;
++            controller->opened = false;
++            SendRumble(controller, 0, 0);
++        }
++        SDL_free(hwdata);
++        joystick->hwdata = NULL;
++    }
++}
++
++static void SWITCH_JoystickQuit(void)
++{
++    for (int i = 0; i < SWITCH_MAX_DEVICES; ++i) {
++        StopSixAxis(&g_controllers[i]);
++        SendRumble(&g_controllers[i], 0, 0);
++        g_controllers[i].opened = false;
++        g_controllers[i].sensors_enabled = false;
++    }
++    g_device_count = 0;
++    g_last_detect = 0;
++}
++
++static bool SWITCH_JoystickGetGamepadMapping(int device_index, SDL_GamepadMapping *out)
++{
++    out->a = (SDL_InputMapping){ EMappingKind_Button, 0 };
++    out->b = (SDL_InputMapping){ EMappingKind_Button, 1 };
++    out->x = (SDL_InputMapping){ EMappingKind_Button, 2 };
++    out->y = (SDL_InputMapping){ EMappingKind_Button, 3 };
++    out->leftshoulder = (SDL_InputMapping){ EMappingKind_Button, 6 };
++    out->rightshoulder = (SDL_InputMapping){ EMappingKind_Button, 7 };
++    out->lefttrigger = (SDL_InputMapping){ EMappingKind_Button, 4 };
++    out->righttrigger = (SDL_InputMapping){ EMappingKind_Button, 5 };
++    out->misc1 = (SDL_InputMapping){ EMappingKind_Button, 16 };
++    out->misc2 = (SDL_InputMapping){ EMappingKind_Button, 17 };
++    out->misc3 = (SDL_InputMapping){ EMappingKind_Button, 18 };
++    out->misc4 = (SDL_InputMapping){ EMappingKind_Button, 19 };
++    out->back = (SDL_InputMapping){ EMappingKind_Button, 8 };
++    out->start = (SDL_InputMapping){ EMappingKind_Button, 9 };
++    out->leftstick = (SDL_InputMapping){ EMappingKind_Button, 10 };
++    out->rightstick = (SDL_InputMapping){ EMappingKind_Button, 11 };
++    out->dpup = (SDL_InputMapping){ EMappingKind_Button, 12 };
++    out->dpdown = (SDL_InputMapping){ EMappingKind_Button, 13 };
++    out->dpleft = (SDL_InputMapping){ EMappingKind_Button, 14 };
++    out->dpright = (SDL_InputMapping){ EMappingKind_Button, 15 };
++    out->leftx = (SDL_InputMapping){ EMappingKind_Axis, 0 };
++    out->lefty = (SDL_InputMapping){ EMappingKind_Axis, 1 };
++    out->rightx = (SDL_InputMapping){ EMappingKind_Axis, 2 };
++    out->righty = (SDL_InputMapping){ EMappingKind_Axis, 3 };
++    return true;
++}
++
++SDL_JoystickDriver SDL_SWITCH_JoystickDriver = {
++    SWITCH_JoystickInit,
++    SWITCH_JoystickGetCount,
++    SWITCH_JoystickDetect,
++    SWITCH_JoystickIsDevicePresent,
++    SWITCH_JoystickGetDeviceName,
++    SWITCH_JoystickGetDevicePath,
++    SWITCH_JoystickGetDeviceSteamVirtualGamepadSlot,
++    SWITCH_JoystickGetDevicePlayerIndex,
++    SWITCH_JoystickSetDevicePlayerIndex,
++    SWITCH_JoystickGetDeviceGUID,
++    SWITCH_JoystickGetDeviceInstanceID,
++    SWITCH_JoystickOpen,
++    SWITCH_JoystickRumble,
++    SWITCH_JoystickRumbleTriggers,
++    SWITCH_JoystickSetLED,
++    SWITCH_JoystickSendEffect,
++    SWITCH_JoystickSetSensorsEnabled,
++    SWITCH_JoystickUpdate,
++    SWITCH_JoystickClose,
++    SWITCH_JoystickQuit,
++    SWITCH_JoystickGetGamepadMapping
++};
++
++#endif // SDL_JOYSTICK_SWITCH
+--- a/src/thread/pthread/SDL_systhread.c
++++ b/src/thread/pthread/SDL_systhread.c
+@@ -123,7 +123,7 @@
+ 
+ void SDL_SYS_SetupThread(const char *name)
+ {
+-#ifdef HAVE_SIGNAL_H
++#if defined(HAVE_SIGNAL_H) && !defined(SDL_PLATFORM_SWITCH)
+     int i;
+     sigset_t mask;
+ #endif
+@@ -162,7 +162,7 @@
+ #endif
+     }
+ 
+-#ifdef HAVE_SIGNAL_H
++#if defined(HAVE_SIGNAL_H) && !defined(SDL_PLATFORM_SWITCH)
+     // Mask asynchronous signals for this thread
+     sigemptyset(&mask);
+     for (i = 0; sig_list[i]; ++i) {
+@@ -187,8 +187,8 @@
+ 
+ bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
+ {
+-#ifdef SDL_PLATFORM_RISCOS
+-    // FIXME: Setting thread priority does not seem to be supported
++#if defined(SDL_PLATFORM_RISCOS) || defined(SDL_PLATFORM_SWITCH)
++    // RISC OS / Switch (libnx): pthread scheduler priority APIs are unavailable
+     return true;
+ #else
+     struct sched_param sched;
+--- a/src/time/unix/SDL_systime.c
++++ b/src/time/unix/SDL_systime.c
+@@ -200,7 +200,10 @@
+          * The notable exception is Solaris, where the timezone offset must still be retrieved in the strictly POSIX.1-2008
+          * compliant way.
+          */
+-#if (_POSIX_VERSION >= 202405L) || (!defined(sun) && !defined(__sun))
++#if defined(SDL_PLATFORM_SWITCH)
++        // libnx has no tm_gmtoff
++        dt->utc_offset = 0;
++#elif (_POSIX_VERSION >= 202405L) || (!defined(sun) && !defined(__sun))
+         dt->utc_offset = (int)tm->tm_gmtoff;
+ #else
+         if (localTime) {
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -534,6 +534,7 @@
+ extern VideoBootStrap VITA_bootstrap;
+ extern VideoBootStrap RISCOS_bootstrap;
+ extern VideoBootStrap N3DS_bootstrap;
++extern VideoBootStrap SWITCH_bootstrap;
+ extern VideoBootStrap NGAGE_bootstrap;
+ extern VideoBootStrap RPI_bootstrap;
+ extern VideoBootStrap KMSDRM_bootstrap;
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -128,6 +128,9 @@
+ #ifdef SDL_VIDEO_DRIVER_N3DS
+     &N3DS_bootstrap,
+ #endif
++#ifdef SDL_VIDEO_DRIVER_SWITCH
++    &SWITCH_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_NGAGE
+     &NGAGE_bootstrap,
+ #endif
+--- a/src/video/switch/SDL_switchvideo.c
++++ b/src/video/switch/SDL_switchvideo.c
+@@ -0,0 +1,418 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++#include "SDL_internal.h"
++
++#ifdef SDL_VIDEO_DRIVER_SWITCH
++
++#include "../SDL_sysvideo.h"
++#include "../../events/SDL_events_c.h"
++#include "SDL_switchvideo.h"
++
++#include <switch.h>
++
++#define SWITCHVID_DRIVER_NAME "switch"
++
++// The Nintendo Switch composes a single fullscreen surface. The actual size
++// follows the operation mode: handheld is 1280x720, docked (console) presents
++// at up to 1920x1080. Query it live so docking/undocking is picked up.
++#define SWITCH_SCREEN_W 1280
++#define SWITCH_SCREEN_H 720
++#define SWITCH_SCREEN_W_DOCKED 1920
++#define SWITCH_SCREEN_H_DOCKED 1080
++#define SWITCH_MODE_POLL_MS 500
++
++// Size of the single fullscreen surface for the current operation mode.
++static void SWITCH_GetDisplaySize(int *w, int *h)
++{
++    if (appletGetOperationMode() == AppletOperationMode_Console) {
++        *w = SWITCH_SCREEN_W_DOCKED;
++        *h = SWITCH_SCREEN_H_DOCKED;
++    } else {
++        *w = SWITCH_SCREEN_W;
++        *h = SWITCH_SCREEN_H;
++    }
++}
++
++// The window's buffers are always the docked size, and the part in use is shown: OpenGL's origin is the bottom left, so in
++// the hand that is the bottom left 1280x720 of them. (Left to itself, the window has 1280x720 buffers when docked too.)
++static void SWITCH_ShowWindowPart(int w, int h)
++{
++    nwindowSetCrop(nwindowGetDefault(), 0, SWITCH_SCREEN_H_DOCKED - h, w, SWITCH_SCREEN_H_DOCKED);
++}
++
++// ---------------------------------------------------------------------------
++// EGL / OpenGL ES backed by libnx's default NWindow and switch-mesa.
++// ---------------------------------------------------------------------------
++
++static bool SWITCH_GL_LoadLibrary(SDL_VideoDevice *_this, const char *path)
++{
++    // EGL/GLESv2 are statically linked from the portlibs; nothing to dlopen.
++    (void)path;
++    return true;
++}
++
++static SDL_FunctionPointer SWITCH_GL_GetProcAddress(SDL_VideoDevice *_this, const char *proc)
++{
++    (void)_this;
++    return (SDL_FunctionPointer)eglGetProcAddress(proc);
++}
++
++static void SWITCH_GL_UnloadLibrary(SDL_VideoDevice *_this)
++{
++    SDL_VideoData *v = _this->internal;
++    if (v && v->display != EGL_NO_DISPLAY) {
++        eglMakeCurrent(v->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++        if (v->surface != EGL_NO_SURFACE) {
++            eglDestroySurface(v->display, v->surface);
++            v->surface = EGL_NO_SURFACE;
++        }
++        v->egl_initialized = false;
++        eglTerminate(v->display);
++        v->display = EGL_NO_DISPLAY;
++    }
++}
++
++// The display and the window's surface, made with the first context and kept for the others
++static bool SWITCH_GL_Open(SDL_VideoDevice *_this)
++{
++    SDL_VideoData *v = _this->internal;
++    const bool es = (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES);
++    EGLint num_configs = 0;
++    const EGLint config_attrs[] = {
++        EGL_RED_SIZE, 8,
++        EGL_GREEN_SIZE, 8,
++        EGL_BLUE_SIZE, 8,
++        EGL_ALPHA_SIZE, 8,
++        EGL_DEPTH_SIZE, _this->gl_config.depth_size,
++        EGL_STENCIL_SIZE, _this->gl_config.stencil_size,
++        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
++        EGL_RENDERABLE_TYPE, es ? EGL_OPENGL_ES2_BIT : EGL_OPENGL_BIT,
++        EGL_NONE
++    };
++
++    if (v->egl_initialized) {
++        return true;
++    }
++    v->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++    if (v->display == EGL_NO_DISPLAY) {
++        return SDL_SetError("eglGetDisplay() failed: %d", eglGetError());
++    }
++    if (!eglInitialize(v->display, NULL, NULL)) {
++        return SDL_SetError("eglInitialize() failed: %d", eglGetError());
++    }
++    if (!eglChooseConfig(v->display, config_attrs, &v->config, 1, &num_configs) || num_configs < 1) {
++        SDL_SetError("eglChooseConfig() found no usable config: %d", eglGetError());
++        goto error;
++    }
++    nwindowSetDimensions(nwindowGetDefault(), SWITCH_SCREEN_W_DOCKED, SWITCH_SCREEN_H_DOCKED);
++    {
++        int w, h;
++        SWITCH_GetDisplaySize(&w, &h);
++        SWITCH_ShowWindowPart(w, h);
++    }
++    v->surface = eglCreateWindowSurface(v->display, v->config,
++                                        (EGLNativeWindowType)nwindowGetDefault(), NULL);
++    if (v->surface == EGL_NO_SURFACE) {
++        SDL_SetError("eglCreateWindowSurface() failed: %d", eglGetError());
++        goto error;
++    }
++    v->egl_initialized = true;
++    return true;
++
++error:
++    eglTerminate(v->display);
++    v->display = EGL_NO_DISPLAY;
++    return false;
++}
++
++static SDL_GLContext SWITCH_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    SDL_VideoData *v = _this->internal;
++    const bool es = (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES);
++    EGLContext share = EGL_NO_CONTEXT, context;
++    EGLint attrs[9];
++    int n = 0;
++
++    if (!SWITCH_GL_Open(_this)) {
++        return NULL;
++    }
++    if (!eglBindAPI(es ? EGL_OPENGL_ES_API : EGL_OPENGL_API)) {
++        SDL_SetError("eglBindAPI() failed: %d", eglGetError());
++        return NULL;
++    }
++    attrs[n++] = EGL_CONTEXT_MAJOR_VERSION_KHR;
++    attrs[n++] = _this->gl_config.major_version;
++    attrs[n++] = EGL_CONTEXT_MINOR_VERSION_KHR;
++    attrs[n++] = _this->gl_config.minor_version;
++    if (!es && _this->gl_config.profile_mask) {
++        attrs[n++] = EGL_CONTEXT_OPENGL_PROFILE_MASK_KHR;
++        attrs[n++] = _this->gl_config.profile_mask;
++    }
++    if (_this->gl_config.flags) {
++        attrs[n++] = EGL_CONTEXT_FLAGS_KHR;
++        attrs[n++] = _this->gl_config.flags;
++    }
++    attrs[n] = EGL_NONE;
++    if (_this->gl_config.share_with_current_context) {
++        share = (EGLContext)SDL_GL_GetCurrentContext();
++    }
++    context = eglCreateContext(v->display, v->config, share, attrs);
++    if (context == EGL_NO_CONTEXT) {
++        SDL_SetError("eglCreateContext() failed: %d", eglGetError());
++        return NULL;
++    }
++    if (!eglMakeCurrent(v->display, v->surface, v->surface, context)) {
++        SDL_SetError("eglMakeCurrent() failed: %d", eglGetError());
++        eglDestroyContext(v->display, context);
++        return NULL;
++    }
++    v->context = context;
++    eglSwapInterval(v->display, 1);
++    v->swap_interval = 1;
++
++    if (window->internal) {
++        ((SDL_WindowData *)window->internal)->uses_gl = true;
++    }
++    return (SDL_GLContext)context;
++}
++
++static bool SWITCH_GL_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
++{
++    SDL_VideoData *v = _this->internal;
++    const EGLSurface surface = (window && context) ? v->surface : EGL_NO_SURFACE;
++    if (!v->egl_initialized) {
++        return context ? SDL_SetError("No EGL display to make a context current") : true;
++    }
++    if (!eglMakeCurrent(v->display, surface, surface, context ? (EGLContext)context : EGL_NO_CONTEXT)) {
++        return SDL_SetError("eglMakeCurrent() failed: %d", eglGetError());
++    }
++    return true;
++}
++
++static bool SWITCH_GL_SetSwapInterval(SDL_VideoDevice *_this, int interval)
++{
++    SDL_VideoData *v = _this->internal;
++    if (!eglSwapInterval(v->display, interval)) {
++        return SDL_SetError("eglSwapInterval() failed: %d", eglGetError());
++    }
++    v->swap_interval = interval;
++    return true;
++}
++
++static bool SWITCH_GL_GetSwapInterval(SDL_VideoDevice *_this, int *interval)
++{
++    *interval = _this->internal->swap_interval;
++    return true;
++}
++
++static bool SWITCH_GL_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    SDL_VideoData *v = _this->internal;
++    (void)window;
++    if (!eglSwapBuffers(v->display, v->surface)) {
++        return SDL_SetError("eglSwapBuffers() failed: %d", eglGetError());
++    }
++    return true;
++}
++
++static bool SWITCH_GL_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
++{
++    SDL_VideoData *v = _this->internal;
++    if (v->display != EGL_NO_DISPLAY && context) {
++        eglDestroyContext(v->display, (EGLContext)context);
++        if (v->context == (EGLContext)context) {
++            v->context = EGL_NO_CONTEXT;
++        }
++    }
++    return true;
++}
++
++// ---------------------------------------------------------------------------
++// Display / window management
++// ---------------------------------------------------------------------------
++
++static bool SWITCH_VideoInit(SDL_VideoDevice *_this)
++{
++    SDL_VideoData *v = _this->internal;
++    SDL_DisplayMode mode;
++
++    SDL_zero(mode);
++    SWITCH_GetDisplaySize(&mode.w, &mode.h);
++    mode.refresh_rate = 60.0f;
++    mode.format = SDL_PIXELFORMAT_RGBA8888;
++
++    v->display_id = SDL_AddBasicVideoDisplay(&mode);
++    if (v->display_id == 0) {
++        return false;
++    }
++    v->mode_w = mode.w;
++    v->mode_h = mode.h;
++    v->last_mode_poll = SDL_GetTicks();
++    return true;
++}
++
++static void SWITCH_VideoQuit(SDL_VideoDevice *_this)
++{
++    (void)_this;
++}
++
++static bool SWITCH_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID create_props)
++{
++    SDL_WindowData *data;
++    (void)create_props;
++
++    data = (SDL_WindowData *)SDL_calloc(1, sizeof(SDL_WindowData));
++    if (!data) {
++        return false;
++    }
++    window->internal = data;
++
++    // Single fullscreen surface only; size follows the current operation mode.
++    int w, h;
++    SWITCH_GetDisplaySize(&w, &h);
++    window->w = w;
++    window->h = h;
++    SDL_SetWindowFocusable(window, true);
++    SDL_SetKeyboardFocus(window);
++    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, w, h);
++    return true;
++}
++
++static void SWITCH_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    if (window && window->internal) {
++        SDL_free(window->internal);
++        window->internal = NULL;
++    }
++}
++
++// Re-query the operation mode periodically; on a dock-state change, update
++// the advertised display mode and resize our windows to match.
++static void SWITCH_PollDisplayMode(SDL_VideoDevice *_this)
++{
++    SDL_VideoData *v = _this->internal;
++    const Uint64 now = SDL_GetTicks();
++    int w, h;
++    SDL_VideoDisplay *display;
++    SDL_DisplayMode mode;
++    SDL_Window *window;
++
++    if ((now - v->last_mode_poll) < SWITCH_MODE_POLL_MS) {
++        return;
++    }
++    v->last_mode_poll = now;
++
++    SWITCH_GetDisplaySize(&w, &h);
++    if (w == v->mode_w && h == v->mode_h) {
++        return;
++    }
++
++    display = SDL_GetVideoDisplay(v->display_id);
++    if (!display) {
++        return;
++    }
++
++    SDL_zero(mode);
++    mode.w = w;
++    mode.h = h;
++    mode.refresh_rate = display->desktop_mode.refresh_rate;
++    mode.format = display->desktop_mode.format;
++    SDL_ResetFullscreenDisplayModes(display);
++    SDL_AddFullscreenDisplayMode(display, &mode);
++    SDL_SetDesktopDisplayMode(display, &mode);
++    SDL_SetCurrentDisplayMode(display, &display->desktop_mode);
++    v->mode_w = w;
++    v->mode_h = h;
++    SWITCH_ShowWindowPart(w, h);
++
++    for (window = _this->windows; window; window = window->next) {
++        SDL_SetWindowSize(window, w, h);
++    }
++}
++
++static void SWITCH_PumpEvents(SDL_VideoDevice *_this)
++{
++    // Allow the system to request exit (HOME menu / applet messages).
++    if (!appletMainLoop()) {
++        SDL_SendQuit();
++    }
++    SWITCH_PollDisplayMode(_this);
++}
++
++// ---------------------------------------------------------------------------
++// Bootstrap
++// ---------------------------------------------------------------------------
++
++static void SWITCH_DeleteDevice(SDL_VideoDevice *device)
++{
++    SDL_free(device->internal);
++    SDL_free(device);
++}
++
++static SDL_VideoDevice *SWITCH_CreateDevice(void)
++{
++    SDL_VideoDevice *device;
++    SDL_VideoData *data;
++
++    device = (SDL_VideoDevice *)SDL_calloc(1, sizeof(SDL_VideoDevice));
++    if (!device) {
++        return NULL;
++    }
++
++    data = (SDL_VideoData *)SDL_calloc(1, sizeof(SDL_VideoData));
++    if (!data) {
++        SDL_free(device);
++        return NULL;
++    }
++    data->display = EGL_NO_DISPLAY;
++    data->context = EGL_NO_CONTEXT;
++    data->surface = EGL_NO_SURFACE;
++    device->internal = data;
++
++    device->VideoInit = SWITCH_VideoInit;
++    device->VideoQuit = SWITCH_VideoQuit;
++    device->CreateSDLWindow = SWITCH_CreateWindow;
++    device->DestroyWindow = SWITCH_DestroyWindow;
++    device->PumpEvents = SWITCH_PumpEvents;
++
++    device->GL_LoadLibrary = SWITCH_GL_LoadLibrary;
++    device->GL_GetProcAddress = SWITCH_GL_GetProcAddress;
++    device->GL_UnloadLibrary = SWITCH_GL_UnloadLibrary;
++    device->GL_CreateContext = SWITCH_GL_CreateContext;
++    device->GL_MakeCurrent = SWITCH_GL_MakeCurrent;
++    device->GL_SetSwapInterval = SWITCH_GL_SetSwapInterval;
++    device->GL_GetSwapInterval = SWITCH_GL_GetSwapInterval;
++    device->GL_SwapWindow = SWITCH_GL_SwapWindow;
++    device->GL_DestroyContext = SWITCH_GL_DestroyContext;
++
++    device->device_caps = VIDEO_DEVICE_CAPS_FULLSCREEN_ONLY;
++
++    device->free = SWITCH_DeleteDevice;
++
++    return device;
++}
++
++VideoBootStrap SWITCH_bootstrap = {
++    SWITCHVID_DRIVER_NAME, "Libnx",
++    SWITCH_CreateDevice, NULL, false
++};
++
++#endif // SDL_VIDEO_DRIVER_SWITCH
+--- a/src/video/switch/SDL_switchvideo.h
++++ b/src/video/switch/SDL_switchvideo.h
+@@ -0,0 +1,49 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++#ifndef SDL_switchvideo_h_
++#define SDL_switchvideo_h_
++
++#include "SDL_internal.h"
++#include "../SDL_sysvideo.h"
++
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++
++// Per-device state: a single EGL context bound to the Switch default NWindow.
++struct SDL_VideoData
++{
++    bool egl_initialized;
++    EGLDisplay display;
++    EGLContext context;
++    EGLSurface surface;
++    EGLConfig config;
++    int swap_interval;
++    SDL_DisplayID display_id;   // our single display
++    int mode_w, mode_h;         // last advertised size
++    Uint64 last_mode_poll;      // SDL_GetTicks() of last dock-state check
++};
++
++struct SDL_WindowData
++{
++    bool uses_gl;
++};
++
++#endif // SDL_switchvideo_h_

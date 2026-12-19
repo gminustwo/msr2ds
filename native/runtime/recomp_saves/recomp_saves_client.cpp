@@ -1,4 +1,7 @@
 // The recomp-saves client (recomp_saves_client.h), shared by the ports.
+#ifdef __SWITCH__
+#include "nx.h"
+#endif
 #include "recomp_saves_client.h"
 
 #include <algorithm>
@@ -781,6 +784,8 @@ std::string localTime(const std::string& utc) {
     t.tm_mon -= 1;
 #ifdef _WIN32
     const time_t when = _mkgmtime(&t);
+#elif defined(__SWITCH__)
+    const time_t when = msr_nx_timegm(&t);   // (the Switch's C library has no timegm)
 #else
     const time_t when = timegm(&t);
 #endif
